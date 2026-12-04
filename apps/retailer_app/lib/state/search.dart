@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_models/shared_models.dart';
 
@@ -90,7 +91,8 @@ class SearchFilters {
       final b = now.toUtc().add(const Duration(hours: 5, minutes: 30));
       if (a.year != b.year || a.month != b.month || a.day != b.day) return false;
     }
-    if (amenities.isNotEmpty && !amenities.every(s.amenities.contains)) return false;
+    // "Open 24×7" also matches stations whose weekly hours are round the clock.
+    if (amenities.isNotEmpty && !amenities.every((a) => s.amenities.contains(a) || (a == Amenity.open24x7 && s.is24x7))) return false;
     if (vehicle != null && s.vehicleTypes.isNotEmpty && !s.vehicleTypes.contains(vehicle)) return false;
     if (bookableOnly && !s.bookable) return false;
     return true;
@@ -123,7 +125,7 @@ enum LocatingState { idle, locating }
 @immutable
 class SearchState {
   const SearchState({
-    this.mode = SearchMode.route,
+    this.mode = SearchMode.nearby,
     this.origin,
     this.trip,
     this.radiusKm,
@@ -297,20 +299,24 @@ class SearchController extends Notifier<SearchState> {
 
   @override
   SearchState build() {
-    final saved = ref.read(localStoreProvider).lastSearch();
-    if (saved == null) return const SearchState();
+    final store = ref.read(localStoreProvider);
+    // The charger picked once ("Which charger do you need?") applies again.
+    final choice = store.connectorChoice();
+    final connector = choice == null || choice == 'any' ? null : ConnectorType.parse(choice);
+    final filters = SearchFilters(connectors: connector == null ? const {} : {connector});
+    final saved = store.lastSearch();
+    if (saved == null) return SearchState(filters: filters);
     final corridor = SearchState.corridorOptions.contains(saved.corridorKm) ? saved.corridorKm : null;
     final radius = SearchState.radiusOptions.contains(saved.radiusKm) ? saved.radiusKm : null;
     if (saved.isTrip) {
-      // Restore the last trip so returning users land on familiar results.
-      final s = SearchState(trip: Trip(from: saved.from!, to: saved.to!), radiusKm: radius, corridorKm: corridor);
-      Future.microtask(_run);
-      return s;
+      // The app always opens on Near Me; the last trip waits on the Route tab
+      // and runs when the customer switches to it.
+      return SearchState(trip: Trip(from: saved.from!, to: saved.to!), radiusKm: radius, corridorKm: corridor, filters: filters);
     }
     if (saved.fromDevice) {
       // A device location is not re-used silently: it may be far away now,
-      // so Near Me reopens and waits for a tap.
-      return SearchState(mode: SearchMode.nearby, radiusKm: radius, corridorKm: corridor);
+      // so Near Me asks for it again.
+      return SearchState(mode: SearchMode.nearby, radiusKm: radius, corridorKm: corridor, filters: filters);
     }
     // A place picked by hand for Near Me (older versions: an area search).
     final s = SearchState(
@@ -318,6 +324,7 @@ class SearchController extends Notifier<SearchState> {
       origin: SearchOrigin(label: saved.label, latitude: saved.latitude, longitude: saved.longitude, fromDevice: false),
       radiusKm: radius,
       corridorKm: corridor,
+      filters: filters,
     );
     Future.microtask(_run);
     return s;
@@ -339,6 +346,20 @@ class SearchController extends Notifier<SearchState> {
       case LocationFailed(:final problem):
         state = state.copyWith(locating: LocatingState.idle, locationProblem: () => problem);
     }
+  }
+
+  AppLifecycleListener? _resume;
+
+  /// Location is off on the phone: open its location settings, and search
+  /// again by itself when the customer comes back to the app.
+  Future<void> turnOnLocation() async {
+    _resume?.dispose();
+    _resume = AppLifecycleListener(onResume: () {
+      _resume?.dispose();
+      _resume = null;
+      if (ref.mounted && state.locationProblem == LocationProblem.servicesOff) unawaited(useCurrentLocation());
+    });
+    await ref.read(locationServiceProvider).openLocationSettings();
   }
 
   /// Near Me with a place picked by hand, when location can't be used.
@@ -370,7 +391,11 @@ class SearchController extends Notifier<SearchState> {
   /// Switches between the two searches. Near Me asks for the location the
   /// first time it is chosen.
   Future<void> setMode(SearchMode mode) async {
-    if (mode == state.mode) return;
+    if (mode == state.mode) {
+      // Near Me is the start tab: tapping it before any search asks for the location.
+      if (mode == SearchMode.nearby && state.origin == null && state.locating != LocatingState.locating) return useCurrentLocation();
+      return;
+    }
     _enter(mode);
     state = state.copyWith(locationProblem: () => null);
     if (mode == SearchMode.nearby && state.origin == null) return useCurrentLocation();
@@ -396,6 +421,9 @@ class SearchController extends Notifier<SearchState> {
   void setSort(SortOrder s) => state = state.copyWith(sort: s);
   void setFilters(SearchFilters f) => state = state.copyWith(filters: f);
   void clearFilters() => state = state.copyWith(filters: const SearchFilters());
+
+  /// The connector picked before searching; null shows every connector.
+  void setConnector(ConnectorType? c) => state = state.copyWith(filters: state.filters.copyWith(connectors: c == null ? const {} : {c}));
   void setView(ViewMode v) => state = state.copyWith(view: v);
   void dismissLocationProblem() => state = state.copyWith(locationProblem: () => null);
 
@@ -441,7 +469,16 @@ class SearchController extends Notifier<SearchState> {
       }
       if (!ref.mounted || gen != _generation) return;
       state = state.copyWith(result: () => AsyncValue.data(r));
-      if (origin != null) unawaited(_loadDriving(gen, origin, r));
+      if (origin != null) {
+        unawaited(_loadDriving(gen, origin.latitude, origin.longitude,
+            [...r.stations]..sort((a, b) => (a.distanceKm ?? 1e9).compareTo(b.distanceKm ?? 1e9))));
+      } else if (state.trip != null) {
+        // Along My Route: the road distance from the trip's start to each
+        // station (what Directions shows), first stations first.
+        final from = state.trip!.from;
+        unawaited(_loadDriving(gen, from.latitude, from.longitude,
+            [...r.stations]..sort((a, b) => (a.alongRouteKm ?? 1e9).compareTo(b.alongRouteKm ?? 1e9))));
+      }
     } catch (e, st) {
       if (!ref.mounted || gen != _generation) return;
       if (keepOld && old?.value != null) {
@@ -452,12 +489,12 @@ class SearchController extends Notifier<SearchState> {
     }
   }
 
-  /// Near Me: driving distances for the nearest stations. Optional: if the
-  /// routing service fails, cards keep the straight-line distance.
-  Future<void> _loadDriving(int gen, SearchOrigin origin, SearchResult r) async {
-    final nearest = [...r.stations]..sort((a, b) => (a.distanceKm ?? 1e9).compareTo(b.distanceKm ?? 1e9));
+  /// Driving distances from a point to the first 25 of [ordered] stations
+  /// (Near Me: from the search centre; Along My Route: from the start).
+  /// Optional: if the routing service fails, cards keep the estimate.
+  Future<void> _loadDriving(int gen, double lat, double lng, List<StationSummary> ordered) async {
     try {
-      final d = await ref.read(retailRepositoryProvider).drivingDistances(origin.latitude, origin.longitude, nearest);
+      final d = await ref.read(retailRepositoryProvider).drivingDistances(lat, lng, ordered);
       if (!ref.mounted || gen != _generation) return;
       state = state.copyWith(driving: d);
     } catch (_) {

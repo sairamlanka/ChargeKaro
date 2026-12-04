@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertRejects } from 'jsr:@std/assert@1.0.13';
-import { createOrder, handleWebhook, processRefunds, verifyPayment } from '../_shared/payments.ts';
-import { dispatchNotifications, type PushSender } from '../_shared/fcm.ts';
-import { GatewayError, hmacSha256Hex, type PaymentGateway, type RazorpayPayment, type RazorpayRefund, verifyPaymentSignature, verifyWebhookSignature } from '../_shared/razorpay.ts';
+import { createOrder, handleWebhook, processRefunds, processSettlements, verifyPayment } from '../_shared/payments.ts';
+import { CALL_STYLE_TYPES, dispatchNotifications, fcmMessage, type PushSender } from '../_shared/fcm.ts';
+import { GatewayError, hmacSha256Hex, type OrderInput, type PaymentGateway, type RazorpayPayment, type RazorpayRefund, type RouteGateway, verifyPaymentSignature, verifyWebhookSignature } from '../_shared/razorpay.ts';
 import { HttpError } from '../_shared/http.ts';
 import type { Db } from '../_shared/db.ts';
 
@@ -202,6 +202,10 @@ Deno.test('webhook: orders from other products are ignored, not failed', async (
     record_gateway_payment: () => {
       throw new HttpError(404, 'payment_order_not_found');
     },
+    // Not a food pre-order either.
+    record_food_gateway_payment: () => {
+      throw new HttpError(404, 'payment_order_not_found');
+    },
   });
   const { raw, headers } = await signedWebhook({ event: 'payment.captured', payload: { payment: { entity: payment() } } });
   assertEquals((await handleWebhook({ db, webhookSecret: WEBHOOK_SECRET }, raw, headers)).status, 'ignored');
@@ -287,4 +291,147 @@ Deno.test('push dispatch: skips users without devices and revokes invalid tokens
   const done = calls.filter((c) => c.fn === 'complete_push_notification');
   assertEquals(done.map((c) => c.args.p_status), ['skipped', 'sent', 'pending']);
   assertEquals(done[1].args.p_invalid_tokens, ['stale']);
+});
+
+Deno.test('push message: roadside offers go data-only so the app can ring', () => {
+  const expires = new Date(Date.now() + 45_000).toISOString();
+  const offer = fcmMessage('tok', { title: 'New roadside request', body: 'Battery', data: { type: 'assistance.new_offer', request_id: 'r1', expires_at: expires } });
+  assertEquals('notification' in offer, false);
+  assertEquals(offer.data.title, 'New roadside request');
+  assertEquals(offer.data.body, 'Battery');
+  assertEquals(offer.android.priority, 'high');
+  const ttl = Number(String((offer.android as { ttl?: string }).ttl).replace('s', ''));
+  assertEquals(ttl >= 40 && ttl <= 46, true);
+
+  const normal = fcmMessage('tok', { title: 'Booking', body: 'Paid', data: { type: 'booking.paid' } });
+  assertEquals((normal as { notification?: unknown }).notification, { title: 'Booking', body: 'Paid' });
+  assertEquals(CALL_STYLE_TYPES.has('assistance.offer_withdrawn'), true);
+});
+
+// ---------------------------------------------------------------------------
+// Prepaid charging: Route transfer on the order, reversal before refund,
+// payout release
+// ---------------------------------------------------------------------------
+
+function fakeRoute(overrides: Partial<RouteGateway> = {}): RouteGateway & { reversals: unknown[]; released: string[] } {
+  const reversals: unknown[] = [];
+  const released: string[] = [];
+  return {
+    reversals,
+    released,
+    listPaymentTransfers: () => Promise.resolve([{ id: 'trf_A1', recipient: 'acc_Partner0001', amount: 50000, on_hold: true }]),
+    listTransferReversals: () => Promise.resolve([]),
+    reverseTransfer: (id, input) => {
+      reversals.push({ id, ...input });
+      return Promise.resolve({ id: 'rvrsl_1', transfer_id: id, amount: input.amount, notes: input.notes });
+    },
+    releaseTransfer: (id) => {
+      released.push(id);
+      return Promise.resolve({ id, recipient: 'acc_Partner0001', amount: 50000, on_hold: false });
+    },
+    ...overrides,
+  };
+}
+
+Deno.test('createOrder: prepaid charge sends the business share as a held Route transfer', async () => {
+  const { db, calls } = fakeDb({
+    prepare_payment_order: () => ({
+      ...prepared(),
+      amount_paise: 51200,
+      booking_fee_paise: 1200,
+      charge_amount_paise: 50000,
+      transfer: { account: 'acc_Partner0001', amount_paise: 50000 },
+    }),
+    record_payment_order: () => 'po-1',
+    record_payment_order_transfer: () => null,
+  });
+  const gateway = fakeGateway();
+  const res = await createOrder({ db, gateway }, USER, BOOKING);
+  assertEquals(res.amount_paise, 51200);
+  assertEquals(res.charge_amount_paise, 50000);
+  const sent = gateway.created[0] as OrderInput;
+  assertEquals(sent.amount, 51200);
+  assertEquals(sent.transfers?.[0].account, 'acc_Partner0001');
+  assertEquals(sent.transfers?.[0].amount, 50000);
+  assertEquals(sent.transfers?.[0].on_hold, true);
+  assert(calls.some((c) => c.fn === 'record_payment_order_transfer'));
+});
+
+Deno.test('createOrder: no linked account = no transfer', async () => {
+  const { db, calls } = fakeDb({
+    prepare_payment_order: () => ({ ...prepared(), amount_paise: 51200, transfer: null }),
+    record_payment_order: () => 'po-1',
+  });
+  const gateway = fakeGateway();
+  await createOrder({ db, gateway }, USER, BOOKING);
+  assertEquals((gateway.created[0] as OrderInput).transfers, undefined);
+  assert(!calls.some((c) => c.fn === 'record_payment_order_transfer'));
+});
+
+Deno.test('refund worker: reverses the charging part from the transfer before refunding', async () => {
+  const refundId = '77777777-7777-4777-8777-777777777777';
+  const order: string[] = [];
+  const { db, calls } = fakeDb({
+    claim_refunds: () => [{ refund_id: refundId, gateway_payment_id: 'pay_1', amount_paise: 20000, idempotency_key: 'k', reason: 'r', reverse_paise: 20000, gateway_reversal_id: null }],
+    record_refund_reversal: () => { order.push('reversal'); return null; },
+    record_refund_result: () => { order.push('refund'); return {}; },
+  });
+  const route = fakeRoute();
+  const summary = await processRefunds({ db, gateway: { ...fakeGateway(), ...route } });
+  assertEquals(summary.submitted, 1);
+  assertEquals(order, ['reversal', 'refund']);
+  assertEquals(route.reversals, [{ id: 'trf_A1', amount: 20000, notes: { refund_id: refundId } }]);
+  assertEquals(calls.find((c) => c.fn === 'record_refund_reversal')!.args.p_gateway_reversal_id, 'rvrsl_1');
+});
+
+Deno.test('refund worker: a reversal already made is reused; a refund already reversed is not reversed again', async () => {
+  const refundId = '88888888-8888-4888-8888-888888888888';
+  const { db } = fakeDb({
+    claim_refunds: () => [
+      { refund_id: refundId, gateway_payment_id: 'pay_1', amount_paise: 100, idempotency_key: 'a', reason: 'r', reverse_paise: 100, gateway_reversal_id: null },
+      { refund_id: '99999999-9999-4999-8999-999999999999', gateway_payment_id: 'pay_2', amount_paise: 100, idempotency_key: 'b', reason: 'r', reverse_paise: 100, gateway_reversal_id: 'rvrsl_done' },
+    ],
+    record_refund_reversal: () => null,
+    record_refund_result: () => ({}),
+  });
+  const route = fakeRoute({
+    listTransferReversals: () => Promise.resolve([{ id: 'rvrsl_old', transfer_id: 'trf_A1', amount: 100, notes: { refund_id: refundId } }]),
+  });
+  const summary = await processRefunds({ db, gateway: { ...fakeGateway(), ...route } });
+  assertEquals(summary.submitted, 2);
+  assertEquals(route.reversals.length, 0);
+});
+
+Deno.test('refund worker: transfer not created yet = put back for later, nothing refunded', async () => {
+  const { db, calls } = fakeDb({
+    claim_refunds: () => [{ refund_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', gateway_payment_id: 'pay_1', amount_paise: 100, idempotency_key: 'a', reason: 'r', reverse_paise: 100, gateway_reversal_id: null }],
+    release_refund_claim: () => null,
+  });
+  let refunded = 0;
+  const gateway = { ...fakeGateway({ createRefund: () => { refunded++; return Promise.reject(new Error('no')); } }), ...fakeRoute({ listPaymentTransfers: () => Promise.resolve([]) }) };
+  const summary = await processRefunds({ db, gateway });
+  assertEquals(summary.retry_later, 1);
+  assertEquals(refunded, 0);
+  assert(calls.some((c) => c.fn === 'release_refund_claim'));
+});
+
+Deno.test('payouts: releases the held transfer; failures are recorded for retry', async () => {
+  const { db, calls } = fakeDb({
+    claim_settlements: () => [
+      { booking_id: 'b1', gateway_payment_id: 'pay_1', transfer_id: null, linked_account_id: 'acc_Partner0001', payout_paise: 30000 },
+      { booking_id: 'b2', gateway_payment_id: 'pay_2', transfer_id: 'trf_B2', linked_account_id: 'acc_Partner0001', payout_paise: 50000 },
+    ],
+    record_settlement_release: () => ({}),
+  });
+  const route = fakeRoute({
+    releaseTransfer: (id) => id === 'trf_B2'
+      ? Promise.reject(new GatewayError(400, 'BAD_REQUEST_ERROR', 'Linked account not activated'))
+      : Promise.resolve({ id, recipient: 'acc_Partner0001', amount: 1, on_hold: false }),
+  });
+  const summary = await processSettlements({ db, gateway: route });
+  assertEquals(summary, { claimed: 2, released: 1, retry_later: 1 });
+  const rec = calls.filter((c) => c.fn === 'record_settlement_release');
+  assertEquals(rec[0].args, { p_booking_id: 'b1', p_transfer_id: 'trf_A1', p_error: null });
+  assertEquals(rec[1].args.p_booking_id, 'b2');
+  assert(String(rec[1].args.p_error).includes('Linked account not activated'));
 });

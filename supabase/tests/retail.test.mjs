@@ -197,34 +197,24 @@ describe('customer bookings', () => {
     await rejectsWith(rpc(me.id, 'get_my_booking', [null, theirs.reference]), { status: 404, code: 'booking_not_found' });
   });
 
-  test('preview_cancellation follows the station window and the refund policy setting', async () => {
+  test('preview_cancellation: customers can only let go of an unpaid hold', async () => {
     const s = await approvedStation({ policy: { customer_cancel_until_minutes: 30 } });
     const me = await phoneCustomer();
     const paid = await insertBooking({ customer: me, stationId: s.stationId, pointId: s.pointIds[0], start: ist(2, 10), paymentStatus: 'paid', fee: 1200 });
     const p = await rpc(me.id, 'preview_cancellation', [paid.id]);
-    assert.equal(p.allowed, true);
-    assert.equal(p.refund_eligible, false, 'default placeholder policy keeps the fee on customer cancellation');
-    assert.equal(p.refund_amount_paise, 0);
-    assert.equal(p.policy_confirmed, false);
+    assert.deepEqual([p.allowed, p.reason], [false, 'customer_cancel_disabled']);
+    await rejectsWith(rpc(me.id, 'cancel_booking', [paid.id, null]), { status: 409, code: 'customer_cancel_disabled' });
 
-    const policy = await one(`select value from public.platform_settings where key = 'refund_policy'`);
-    await sql(`update public.platform_settings set value = value || '{"customer_cancellation_refundable": true}' where key = 'refund_policy'`);
+    await setFee(1200);
     try {
-      const p2 = await rpc(me.id, 'preview_cancellation', [paid.id]);
-      assert.equal(p2.refund_eligible, true);
-      assert.equal(p2.refund_amount_paise, 1200);
+      const unpaid = await hold(me, s.pointIds[1] ?? s.pointIds[0], ist(3, 10), 30);
+      const u = await rpc(me.id, 'preview_cancellation', [unpaid.id]);
+      assert.deepEqual([u.allowed, u.refund_eligible], [true, false]);
+      const c = await rpc(me.id, 'cancel_booking', [unpaid.id, null]);
+      assert.equal(c.status, 'cancelled');
     } finally {
-      await sql(`update public.platform_settings set value = $1 where key = 'refund_policy'`, [policy.value]);
+      await setFee(0);
     }
-
-    const soon = await insertBooking({ customer: me, stationId: s.stationId, pointId: s.pointIds[0], start: addMinutes(new Date(), 20) });
-    const late = await rpc(me.id, 'preview_cancellation', [soon.id]);
-    assert.deepEqual([late.allowed, late.reason], [false, 'cancellation_window_closed']);
-    await rejectsWith(rpc(me.id, 'cancel_booking', [soon.id, null]), { status: 409, code: 'cancellation_window_closed' });
-
-    await rpc(me.id, 'cancel_booking', [paid.id, null]);
-    const done = await rpc(me.id, 'preview_cancellation', [paid.id]);
-    assert.deepEqual([done.allowed, done.reason], [false, 'not_cancellable']);
     const stranger = await phoneCustomer();
     await rejectsWith(rpc(stranger.id, 'preview_cancellation', [paid.id]), { status: 404, code: 'booking_not_found' });
   });
@@ -238,7 +228,9 @@ describe('customer messages', () => {
     let msgs = await sql(`select channel, template, destination from public.customer_messages where booking_id = $1`, [b1.id]);
     assert.deepEqual(msgs, [{ channel: 'sms', template: 'booking_confirmed', destination: me.phone }]);
 
-    await as(me.id, (q) => q(`update public.profiles set receipt_email = 'ravi@example.com' where id = $1`, [me.id]));
+    await as(me.id, (q) => q(`update public.profiles set receipt_email = $2 where id = $1`, [me.id, `ravi-${me.id.slice(0, 8)}@example.com`]));
+    // Booking emails go only to a verified address (20261115000400_email_verification.sql).
+    await sql(`update public.profiles set email_verified_at = now() where id = $1`, [me.id]);
     const b2 = await hold(me, s.pointIds[0], ist(1, 12), 30);
     msgs = await sql(`select channel::text from public.customer_messages where booking_id = $1 order by 1`, [b2.id]);
     assert.deepEqual(msgs.map((m) => m.channel), ['email', 'sms']);
@@ -259,28 +251,33 @@ describe('customer messages', () => {
     const me = await phoneCustomer();
     const b = await hold(me, s.pointIds[0], ist(1, 10), 30);
     await rejectsWith(rpc(me.id, 'resend_booking_email', [b.id, 'not-an-email']), { status: 422, code: 'invalid_email' });
-    for (let i = 0; i < 4; i++) await rpc(me.id, 'resend_booking_email', [b.id, i === 0 ? 'me@example.com' : null]);
+    // A new address is saved but must be verified before emails go to it.
+    assert.deepEqual(await rpc(me.id, 'resend_booking_email', [b.id, `me-${me.id.slice(0, 8)}@example.com`]), { queued: false, reason: 'email_not_verified' });
+    await sql(`update public.profiles set email_verified_at = now() where id = $1`, [me.id]);
+    for (let i = 0; i < 4; i++) await rpc(me.id, 'resend_booking_email', [b.id, null]);
     await rejectsWith(rpc(me.id, 'resend_booking_email', [b.id, null]), { status: 409, code: 'rate_limited' });
     const profile = await one(`select receipt_email from public.profiles where id = $1`, [me.id]);
-    assert.equal(profile.receipt_email, 'me@example.com');
+    assert.equal(profile.receipt_email, `me-${me.id.slice(0, 8)}@example.com`);
 
-    await rpc(me.id, 'cancel_booking', [b.id, null]);
+    await rpc(s.owner.id, 'cancel_booking', [b.id, 'Charger fault']);
     const t = await sql(`select distinct template from public.customer_messages where booking_id = $1 order by 1`, [b.id]);
     assert.deepEqual(t.map((r) => r.template), ['booking_cancelled', 'booking_confirmed']);
     const other = await phoneCustomer();
     await rejectsWith(rpc(other.id, 'resend_booking_email', [b.id, null]), { status: 404, code: 'booking_not_found' });
   });
 
-  test('reminders are queued once for bookings starting within the hour, respecting the preference', async () => {
+  test('reminders are queued once, 30 minutes before the slot, respecting the preference', async () => {
     const s = await approvedStation({ points: ['A', 'B'] });
     const me = await phoneCustomer();
     const quiet = await phoneCustomer();
     await as(quiet.id, (q) => q(`update public.profiles set notification_prefs = '{"reminders": false}' where id = $1`, [quiet.id]));
-    const b = await insertBooking({ customer: me, stationId: s.stationId, pointId: s.pointIds[0], start: addMinutes(new Date(), 45) });
-    const q2 = await insertBooking({ customer: quiet, stationId: s.stationId, pointId: s.pointIds[1], start: addMinutes(new Date(), 50) });
+    const b = await insertBooking({ customer: me, stationId: s.stationId, pointId: s.pointIds[0], start: addMinutes(new Date(), 30) });
+    const q2 = await insertBooking({ customer: quiet, stationId: s.stationId, pointId: s.pointIds[1], start: addMinutes(new Date(), 31) });
+    // An hour away is too early for the reminder.
+    const later = await insertBooking({ customer: me, stationId: s.stationId, pointId: s.pointIds[0], start: addMinutes(new Date(), 65) });
     await rpc('service', 'enqueue_booking_reminders');
     await rpc('service', 'enqueue_booking_reminders');
-    const rows = await sql(`select booking_id from public.customer_messages where template = 'booking_reminder' and booking_id = any($1)`, [[b.id, q2.id]]);
+    const rows = await sql(`select booking_id from public.customer_messages where template = 'booking_reminder' and booking_id = any($1)`, [[b.id, q2.id, later.id]]);
     assert.deepEqual(rows.map((r) => r.booking_id), [b.id]);
   });
 });
@@ -288,7 +285,7 @@ describe('customer messages', () => {
 describe('profile, consents, reports and deletion', () => {
   test('customers update name, receipt email and preferences but not their phone; consents are append-only', async () => {
     const me = await phoneCustomer();
-    await as(me.id, (q) => q(`update public.profiles set full_name = 'Ravi K', receipt_email = 'r@example.com', notification_prefs = '{"reminders": false}' where id = $1`, [me.id]));
+    await as(me.id, (q) => q(`update public.profiles set full_name = 'Ravi K', receipt_email = $2, notification_prefs = '{"reminders": false}' where id = $1`, [me.id, `r-${me.id.slice(0, 8)}@example.com`]));
     await rejectsWith(as(me.id, (q) => q(`update public.profiles set phone = '+919999999999' where id = $1`, [me.id])), { sqlstate: '42501' });
     await rejectsWith(as(me.id, (q) => q(`update public.profiles set receipt_email = 'bad' where id = $1`, [me.id])), { sqlstate: '23514' });
 
@@ -325,7 +322,7 @@ describe('profile, consents, reports and deletion', () => {
     const check = await rpc(me.id, 'get_account_deletion_check');
     assert.equal(check.active_bookings, 1);
     await rejectsWith(rpc(me.id, 'request_account_deletion', ['moving']), { status: 409, code: 'deletion_blocked' });
-    await rpc(me.id, 'cancel_booking', [b.id, null]);
+    await rpc(s.owner.id, 'cancel_booking', [b.id, 'Station closed']);
     const req = await rpc(me.id, 'request_account_deletion', ['moving']);
     assert.equal(req.status, 'pending');
     const again = await rpc(me.id, 'request_account_deletion', [null]);

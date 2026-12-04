@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/india_cities.dart';
 import '../data/local_store.dart';
 import '../data/models.dart';
 import '../data/retail_repository.dart';
@@ -31,7 +32,7 @@ class PlaceSuggestions {
     final q = query.trim().toLowerCase();
     if (q.length < 2) return null;
     final exact = _cache[_key(q, near)];
-    if (exact != null) return exact.matches;
+    if (exact != null) return _withCities(q, exact.matches);
     bool hit(AreaMatch m) => m.label.toLowerCase().contains(q) || m.secondary.toLowerCase().contains(q);
     final out = <AreaMatch>[...recent().where(hit)];
     // The answer for the longest shorter query, narrowed to this one.
@@ -47,20 +48,41 @@ class PlaceSuggestions {
       for (final m in out)
         if (seen.add('${m.label.toLowerCase()}|${m.latitude.toStringAsFixed(3)}|${m.longitude.toStringAsFixed(3)}')) m,
     ];
-    return unique.isEmpty ? null : unique;
+    final all = _withCities(q, unique);
+    return all.isEmpty ? null : all;
+  }
+
+  /// Built-in cities first ("Vijayawada" the city before "Vijayawada
+  /// Highway"), then [rest] without its copies of those cities.
+  static List<AreaMatch> _withCities(String query, List<AreaMatch> rest) {
+    final cities = builtInCities(query);
+    if (cities.isEmpty) return rest;
+    bool sameCity(AreaMatch m) => cities.any((c) =>
+        c.label.toLowerCase() == m.label.toLowerCase() &&
+        (c.latitude - m.latitude).abs() < 0.2 &&
+        (c.longitude - m.longitude).abs() < 0.2);
+    return [...cities, ...rest.where((m) => !sameCity(m))];
   }
 
   Future<AreaSearchOutcome> fetch(String query, {TripPlace? near}) async {
     final key = _key(query, near);
     final cached = _cache[key];
-    if (cached != null) return cached;
-    final r = await _repo.searchAreas(query.trim(), near: near);
+    if (cached != null) return AreaSearchOutcome(_withCities(query, cached.matches), providerAvailable: true);
+    final AreaSearchOutcome r;
+    try {
+      r = await _repo.searchAreas(query.trim(), near: near);
+    } catch (_) {
+      // Both searches down: the built-in cities still answer.
+      final cities = builtInCities(query);
+      if (cities.isEmpty) rethrow;
+      return AreaSearchOutcome(cities, providerAvailable: false);
+    }
     // A partial answer (map search down) is not kept, so it is asked again.
     if (r.providerAvailable) {
       _cache[key] = r;
       if (_cache.length > _maxCached) _cache.remove(_cache.keys.first);
     }
-    return r;
+    return AreaSearchOutcome(_withCities(query, r.matches), providerAvailable: r.providerAvailable);
   }
 
   Future<void> remember(AreaMatch m) => _store.addRecentPlace(m);

@@ -55,7 +55,7 @@ Deno.test('confirmation text carries reference, slot, amount and directions; htm
 Deno.test('unconfigured channels are skipped, never reported as sent', async () => {
   const { db, completed } = fakeDb([msg(), msg({ channel: 'email', destination: 'a@b.co' })]);
   const summary = await dispatchCustomerMessages({ db, senders: [] });
-  assertEquals(summary, { reminders_queued: 2, claimed: 2, sent: 0, skipped: 2, failed: 0, retry: 0 });
+  assertEquals(summary, { reminders_queued: 2, claimed: 2, sent: 0, skipped: 2, failed: 0, retry: 0, fallbacks: 0 });
   assert(completed.every((c) => c.p_status === 'skipped' && c.p_error === 'channel_not_configured'));
 });
 
@@ -113,6 +113,15 @@ Deno.test('place search validates input and maps OpenStreetMap results inside In
     { label: 'Gachibowli', secondary: 'Hyderabad, Telangana, 500032', latitude: 17.44, longitude: 78.35, source: 'osm', precise: false },
     { label: '12 Old Mumbai Highway', secondary: 'Hyderabad', latitude: 17.45, longitude: 78.36, source: 'osm', precise: true },
   ]);
+  assertStringIncludes(requested, 'zoom=8&location_bias_scale=0.6');
+  // A city whose name starts with the query beats a road that shares it.
+  const vja = await geocodeArea('Vijayawada', 'https://geo.example', () => Promise.resolve(new Response(JSON.stringify({
+    features: [
+      { geometry: { coordinates: [78.55, 17.35] }, properties: { name: 'Vijayawada Highway', city: 'Hyderabad', countrycode: 'IN', type: 'street' } },
+      { geometry: { coordinates: [80.648, 16.506] }, properties: { name: 'Vijayawada', state: 'Andhra Pradesh', countrycode: 'IN', type: 'city' } },
+    ],
+  }))));
+  assertEquals(vja.results.map((x) => [x.label, x.latitude]), [['Vijayawada', 16.506], ['Vijayawada Highway', 17.35]]);
   const none = await geocodeArea('zzzz', undefined, () => Promise.resolve(new Response(JSON.stringify({ features: [] }))));
   assertEquals(none.results, []);
   await assertRejects(() => geocodeArea('x y', undefined, () => Promise.resolve(new Response('{}', { status: 500 }))), HttpError);
@@ -134,4 +143,18 @@ Deno.test('place answers are cached by query and nearby area, expire, and drop t
   cache.set('c', one);
   assertEquals(cache.get('a'), undefined);
   assertEquals(cache.get('c'), one);
+});
+
+Deno.test('reverse lookup names the area: neighbourhood and city, India only', async () => {
+  const { reverseArea } = await import('../_shared/geocode.ts');
+  let asked = '';
+  const fake = (url: string) => {
+    asked = url;
+    return Promise.resolve(Response.json({ features: [{ properties: { countrycode: 'IN', locality: 'LB Nagar', city: 'Hyderabad' } }] }));
+  };
+  assertEquals(await reverseArea(17.35, 78.55, 'https://photon.test', fake), { label: 'LB Nagar, Hyderabad' });
+  assert(asked.includes('/reverse') && asked.includes('lat=17.35000'));
+  await assertRejects(() => reverseArea(51.5, -0.1, 'https://photon.test', fake), HttpError);
+  const none = () => Promise.resolve(Response.json({ features: [] }));
+  assertEquals(await reverseArea(17.35, 78.55, 'https://photon.test', none), { label: null });
 });

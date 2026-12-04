@@ -1,9 +1,11 @@
 // HTTP helpers shared by all functions: JSON responses, CORS, and mapping of
 // database errors (PostgREST PTxyz codes) to safe client messages.
 
+// No wildcard origin any more: withLogging (log.ts) adds
+// Access-Control-Allow-Origin per request for allowed origins only
+// (cors.ts, CORS_ALLOWED_ORIGINS), and refuses other browser origins.
 export const corsHeaders: Record<string, string> = {
-  'Access-Control-Allow-Origin': Deno.env.get('CORS_ALLOWED_ORIGIN') ?? '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-ck-nonce, x-ck-ts, x-ck-device',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 

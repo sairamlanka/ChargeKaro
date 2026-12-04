@@ -46,3 +46,38 @@ $$;
 
 revoke all on function public.dev_mock_payment(uuid, text) from public, anon;
 grant execute on function public.dev_mock_payment(uuid, text) to authenticated;
+
+-- Food orders: the same stand-in for the food checkout. Goes through the
+-- same functions the food-payments Edge Function uses. Refunds of these test
+-- payments are marked done at once by claim_food_refunds (pay_dev_...).
+create or replace function public.dev_mock_food_payment(p_checkout_id uuid, p_outcome text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_prepared jsonb;
+  v_order_id text;
+begin
+  if auth.uid() is null then
+    perform private.raise_error(401, 'not_signed_in');
+  end if;
+  if p_outcome not in ('success', 'failure') then
+    perform private.raise_error(422, 'invalid_outcome', 'Outcome must be success or failure');
+  end if;
+  v_prepared := public.prepare_food_payment(p_checkout_id, auth.uid());
+  v_order_id := coalesce(v_prepared->>'existing_gateway_order_id', 'order_dev_' || replace(gen_random_uuid()::text, '-', ''));
+  perform public.record_food_payment_order(p_checkout_id, v_order_id);
+  return public.record_food_gateway_payment(
+    v_order_id,
+    'pay_dev_' || replace(gen_random_uuid()::text, '-', ''),
+    (v_prepared->>'amount_paise')::bigint,
+    'INR',
+    case when p_outcome = 'success' then 'captured' else 'failed' end,
+    case when p_outcome = 'failure' then 'Test payment declined (development)' end);
+end;
+$$;
+
+revoke all on function public.dev_mock_food_payment(uuid, text) from public, anon;
+grant execute on function public.dev_mock_food_payment(uuid, text) to authenticated;

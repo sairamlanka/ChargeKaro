@@ -16,7 +16,7 @@ final _auditProvider = FutureProvider.autoDispose.family<List<AuditEntry>, _Args
 
 const _entityTypes = [
   'platform_settings', 'platform_staff', 'businesses', 'stations', 'station_applications', 'station_documents',
-  'bookings', 'refunds', 'platform_expenses', 'charging_points',
+  'bookings', 'refunds', 'platform_expenses', 'charging_points', 'security_events', 'security_blocks', 'profiles',
 ];
 
 /// Append-only audit trail. Sensitive fields are redacted when written.

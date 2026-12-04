@@ -11,8 +11,11 @@ import 'package:retailer_app/data/local_store.dart';
 import 'package:retailer_app/data/location_service.dart';
 import 'package:retailer_app/data/models.dart';
 import 'package:retailer_app/data/retail_repository.dart';
+import 'package:retailer_app/data/whatsapp_otp.dart';
 import 'package:retailer_app/l10n/l10n.dart';
 import 'package:retailer_app/state/providers.dart';
+import 'package:shared_data/shared_data.dart';
+import 'package:shared_models/shared_models.dart';
 import 'package:shared_ui/shared_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthState;
 
@@ -48,6 +51,16 @@ MockRepo mockRepo({String? userId, String? phone}) {
   when(() => r.sessionPhone).thenReturn(phone);
   when(() => r.authChanges).thenAnswer((_) => const Stream<AuthState>.empty());
   when(() => r.terms()).thenAnswer((_) async => BookingTerms.fromJson(termsJson));
+  // Phone sign-in with WhatsApp and SMS (the default build).
+  when(() => r.otpChannels).thenReturn(OtpChannels.parse(''));
+  when(() => r.emailSignIn).thenReturn(false);
+  when(() => r.canVerifyPhone).thenReturn(true);
+  when(() => r.whatsappAvailable).thenReturn(true);
+  when(() => r.sessionEmail).thenReturn(null);
+  when(() => r.sessionPhoneVerified).thenReturn(phone != null);
+  when(() => r.hasCustomerAccess()).thenAnswer((_) async => true);
+  // Google sign-in is off unless a test turns it on.
+  when(() => r.googleSignIn).thenReturn(false);
   return r;
 }
 
@@ -182,6 +195,27 @@ Map<String, Object?> bookingJson({
 
 /// Wraps [child] (or a router) with the app's localisation and theme, and
 /// with animations disabled so decorative loops settle.
+/// The connector list the "Which connector?" sheet offers in tests.
+const testConnectors = [
+  ConnectorCatalogEntry(code: 'ccs2', label: 'CCS2', currentType: CurrentType.dc, hint: 'Nexon EV, MG ZS EV', inUse: true),
+  ConnectorCatalogEntry(code: 'type2_ac', label: 'Type 2 AC', currentType: CurrentType.ac, hint: 'Most EVs', sortOrder: 1, inUse: true),
+  ConnectorCatalogEntry(code: 'chademo', label: 'CHAdeMO', currentType: CurrentType.dc, sortOrder: 2),
+];
+
+/// The car list the station popup offers in tests.
+const testCars = [
+  EvModel(id: 'nexon45', brand: 'Tata', model: 'Nexon.ev', variant: '45 kWh', batteryKwh: 45, acKw: 7.2, dcKw: 60, dcAvgKw: 45),
+  EvModel(id: 'windsor', brand: 'MG', model: 'Windsor EV', variant: '38 kWh', batteryKwh: 38, acKw: 7.4, dcKw: 45, dcAvgKw: 33),
+  EvModel(id: 'comet', brand: 'MG', model: 'Comet EV', batteryKwh: 17.3, acKw: 3.3, connector: 'type2_ac'),
+];
+
+/// Answers the connector sheet shown before a search with "show all".
+Future<void> skipConnector(WidgetTester t) async {
+  await settle(t);
+  await t.tap(find.text('Not sure? Show all stations'));
+  await settle(t);
+}
+
 Widget harness({
   required List overrides,
   required LocalStore store,
@@ -189,14 +223,26 @@ Widget harness({
   GoRouter? router,
   Locale locale = const Locale('en'),
   bool mockPayments = false,
+  bool autoNearMe = false,
+  bool askChargeNeeds = false,
+  ThemeMode themeMode = ThemeMode.light,
 }) {
   Widget wrap(BuildContext context, Widget? c) => MediaQuery(data: MediaQuery.of(context).copyWith(disableAnimations: true), child: c!);
   const delegates = <LocalizationsDelegate<dynamic>>[L.delegate, GlobalMaterialLocalizations.delegate, GlobalWidgetsLocalizations.delegate, GlobalCupertinoLocalizations.delegate];
   return ProviderScope(
     retry: (_, _) => null,
-    overrides: [localStoreProvider.overrideWithValue(store), mockPaymentsProvider.overrideWithValue(mockPayments), ...overrides.cast()],
+    overrides: [
+      localStoreProvider.overrideWithValue(store),
+      // Tests drive Near Me themselves.
+      autoNearMeProvider.overrideWithValue(autoNearMe),
+      mockPaymentsProvider.overrideWithValue(mockPayments),
+      connectorTypesProvider.overrideWith((ref) async => testConnectors),
+      askChargeNeedsProvider.overrideWithValue(askChargeNeeds),
+      evModelsProvider.overrideWith((ref) async => testCars),
+      ...overrides.cast(),
+    ],
     child: router != null
-        ? MaterialApp.router(routerConfig: router, theme: AppTheme.light(), locale: locale, supportedLocales: L.supported, localizationsDelegates: delegates, builder: wrap)
+        ? MaterialApp.router(routerConfig: router, theme: AppTheme.light(), darkTheme: AppTheme.dark(), themeMode: themeMode, locale: locale, supportedLocales: L.supported, localizationsDelegates: delegates, builder: wrap)
         : MaterialApp(home: child, theme: AppTheme.light(), locale: locale, supportedLocales: L.supported, localizationsDelegates: delegates, builder: wrap),
   );
 }

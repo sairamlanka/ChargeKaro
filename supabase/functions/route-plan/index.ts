@@ -11,11 +11,16 @@
 import { corsHeaders, errorResponse, HttpError, json, readJson } from '../_shared/http.ts';
 import { drivingDistances, planRoute, readPoint } from '../_shared/routing.ts';
 import { log, withLogging } from '../_shared/log.ts';
+import { clientIp, rateLimit, requireNotBlocked } from '../_shared/security.ts';
 
 Deno.serve(withLogging('route-plan', async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   try {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
+    // Scraping limits: blocked IPs are refused; 60 calls a minute per IP.
+    const ip = clientIp(req);
+    await requireNotBlocked({ ip });
+    await rateLimit('route_plan', ip, 60, 60, { ip, app: 'retail', details: { fn: 'route-plan' } });
     const body = await readJson<{ from?: unknown; to?: unknown; via?: unknown; destinations?: unknown }>(req);
     const config = { osrmUrl: Deno.env.get('OSRM_URL'), orsApiKey: Deno.env.get('ORS_API_KEY') };
     const from = readPoint(body.from, 'start');

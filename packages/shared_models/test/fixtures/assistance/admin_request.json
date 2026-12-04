@@ -1,0 +1,133 @@
+{
+  "id": "116d8254-e9c0-4a84-a9ef-2beb6b0799ba",
+  "round": 1,
+  "events": [
+    {
+      "note": "Request created",
+      "to_status": "searching",
+      "actor_kind": "customer",
+      "created_at": "2026-11-05T06:22:01.107072+00:00",
+      "from_status": null,
+      "garage_name": null
+    },
+    {
+      "note": "Sent to 1 garage(s) within 5 km",
+      "to_status": "searching",
+      "actor_kind": "customer",
+      "created_at": "2026-11-05T06:22:01.107072+00:00",
+      "from_status": "searching",
+      "garage_name": null
+    },
+    {
+      "note": "Fixture Garage accepted",
+      "to_status": "accepted",
+      "actor_kind": "garage",
+      "created_at": "2026-11-05T06:22:01.120574+00:00",
+      "from_status": "searching",
+      "garage_name": "Fixture Garage"
+    },
+    {
+      "note": null,
+      "to_status": "on_the_way",
+      "actor_kind": "garage",
+      "created_at": "2026-11-05T06:22:01.127531+00:00",
+      "from_status": "accepted",
+      "garage_name": "Fixture Garage"
+    },
+    {
+      "note": null,
+      "to_status": "arrived",
+      "actor_kind": "garage",
+      "created_at": "2026-11-05T06:22:01.133005+00:00",
+      "from_status": "on_the_way",
+      "garage_name": "Fixture Garage"
+    },
+    {
+      "note": null,
+      "to_status": "inspection_started",
+      "actor_kind": "garage",
+      "created_at": "2026-11-05T06:22:01.135618+00:00",
+      "from_status": "arrived",
+      "garage_name": "Fixture Garage"
+    },
+    {
+      "note": "Battery swap",
+      "to_status": "estimate_shared",
+      "actor_kind": "garage",
+      "created_at": "2026-11-05T06:22:01.13808+00:00",
+      "from_status": "inspection_started",
+      "garage_name": "Fixture Garage"
+    },
+    {
+      "note": "Estimate approved",
+      "to_status": "estimate_shared",
+      "actor_kind": "customer",
+      "created_at": "2026-11-05T06:22:01.142749+00:00",
+      "from_status": "estimate_shared",
+      "garage_name": "Fixture Garage"
+    },
+    {
+      "note": null,
+      "to_status": "service_in_progress",
+      "actor_kind": "garage",
+      "created_at": "2026-11-05T06:22:01.14552+00:00",
+      "from_status": "estimate_shared",
+      "garage_name": "Fixture Garage"
+    },
+    {
+      "note": null,
+      "to_status": "completed",
+      "actor_kind": "garage",
+      "created_at": "2026-11-05T06:22:01.148682+00:00",
+      "from_status": "service_in_progress",
+      "garage_name": "Fixture Garage"
+    }
+  ],
+  "offers": [
+    {
+      "round": 1,
+      "status": "accepted",
+      "sent_at": "2026-11-05T06:22:01.107072+00:00",
+      "garage_id": "1f8ee9a0-7244-4999-9092-073cfb3cbe8e",
+      "distance_km": 2,
+      "garage_name": "Fixture Garage",
+      "responded_at": "2026-11-05T06:22:01.120574+00:00",
+      "reject_reason": null
+    }
+  ],
+  "rating": 5,
+  "review": {
+    "rating": 5,
+    "comment": "Quick help",
+    "created_at": "2026-11-05T06:22:01.151363+00:00"
+  },
+  "status": "completed",
+  "landmark": "Flyover",
+  "latitude": -25.123456,
+  "closed_at": "2026-11-05T06:22:01.148682+00:00",
+  "garage_id": "1f8ee9a0-7244-4999-9092-073cfb3cbe8e",
+  "longitude": -120.654321,
+  "reference": "RAF63KAVZF",
+  "created_at": "2026-11-05T06:22:01.107072+00:00",
+  "updated_at": "2026-11-05T06:22:01.148682+00:00",
+  "description": null,
+  "eta_minutes": 4,
+  "garage_name": "Fixture Garage",
+  "address_text": null,
+  "vehicle_type": "two_wheeler",
+  "cancellations": [],
+  "customer_name": "Customer Tester",
+  "estimate_note": "Battery swap",
+  "accept_seconds": 0,
+  "breakdown_type": "out_of_charge",
+  "customer_phone": "+919876543210",
+  "vehicle_number": "TS09AB1234",
+  "estimate_status": "approved",
+  "location_source": "gps",
+  "garages_notified": 1,
+  "search_radius_km": 5,
+  "final_amount_paise": 45000,
+  "vehicle_make_model": "Ather",
+  "location_accuracy_m": 12,
+  "estimate_amount_paise": 45000
+}

@@ -125,8 +125,17 @@ void main() {
     });
 
     test('platform access', () {
-      final su = PlatformAccess.fromJson({'is_staff': true, 'role': 'super_admin', 'permissions': <String>[]});
+      // Platform admins hold everything.
+      final pa = PlatformAccess.fromJson({'is_staff': true, 'role': 'platform_admin', 'permissions': <String>[]});
+      expect(pa.can(PlatformPermission.usersExport), isTrue);
+      expect(pa.isPlatformAdmin, isTrue);
+      // Super admins hold what the database reports: no user writes or export by default.
+      final su = PlatformAccess.fromJson({'is_staff': true, 'role': 'super_admin', 'permissions': ['finance.read', 'users.read']});
       expect(su.can(PlatformPermission.financeRead), isTrue);
+      expect(su.can(PlatformPermission.usersRead), isTrue);
+      expect(su.can(PlatformPermission.usersExport), isFalse);
+      expect(su.can(PlatformPermission.usersManage), isFalse);
+      expect(su.isPlatformAdmin, isFalse);
       final admin = PlatformAccess.fromJson({'is_staff': true, 'role': 'admin', 'permissions': ['applications.review']});
       expect(admin.can(PlatformPermission.financeRead), isFalse);
       expect(PlatformAccess.fromJson({'is_staff': false}).can(PlatformPermission.applicationsReview), isFalse);

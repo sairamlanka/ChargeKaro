@@ -22,14 +22,18 @@ final _queueProvider = FutureProvider.autoDispose.family<List<StationApplication
 );
 
 class ApplicationsPage extends ConsumerStatefulWidget {
-  const ApplicationsPage({super.key});
+  const ApplicationsPage({super.key, this.initialFilter});
+
+  /// One of the filter chip labels, e.g. 'Approved'. Unknown values fall back
+  /// to 'Needs review'.
+  final String? initialFilter;
 
   @override
   ConsumerState<ApplicationsPage> createState() => _ApplicationsPageState();
 }
 
 class _ApplicationsPageState extends ConsumerState<ApplicationsPage> {
-  String _filter = 'Needs review';
+  late String _filter = _filters.containsKey(widget.initialFilter) ? widget.initialFilter! : 'Needs review';
   String _search = '';
 
   @override

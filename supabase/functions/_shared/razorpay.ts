@@ -1,5 +1,6 @@
-// Razorpay client limited to what the booking-fee flow needs: orders,
-// payment lookup, refunds and signature verification. No Route/transfers.
+// Razorpay client limited to what the payment flows need: orders (with Route
+// transfers for prepaid charging), payment lookup, refunds, transfer
+// reversal/release and signature verification.
 
 import { timingSafeEqual } from './http.ts';
 
@@ -36,12 +37,54 @@ export interface RazorpayRefund {
   created_at: number;
 }
 
+/** A Route transfer on an order: the business's share, held until released. */
+export interface OrderTransfer {
+  account: string;
+  amount: number;
+  currency: string;
+  on_hold: boolean;
+  notes?: Record<string, string>;
+}
+
+export interface RazorpayTransfer {
+  id: string;
+  source?: string;
+  recipient: string;
+  amount: number;
+  amount_reversed?: number;
+  on_hold?: boolean;
+  notes?: Record<string, string> | [];
+}
+
+export interface RazorpayReversal {
+  id: string;
+  transfer_id: string;
+  amount: number;
+  notes?: Record<string, string> | [];
+}
+
+export interface OrderInput {
+  amount: number;
+  currency: string;
+  receipt: string;
+  notes: Record<string, string>;
+  transfers?: OrderTransfer[];
+}
+
 export interface PaymentGateway {
   keyId: string;
-  createOrder(input: { amount: number; currency: string; receipt: string; notes: Record<string, string> }): Promise<RazorpayOrder>;
+  createOrder(input: OrderInput): Promise<RazorpayOrder>;
   fetchPayment(paymentId: string): Promise<RazorpayPayment>;
   listRefunds(paymentId: string): Promise<RazorpayRefund[]>;
   createRefund(paymentId: string, input: { amount: number; notes: Record<string, string>; receipt: string }): Promise<RazorpayRefund>;
+}
+
+/** Route: transfers made from a payment, reversing part of one, releasing the hold. */
+export interface RouteGateway {
+  listPaymentTransfers(paymentId: string): Promise<RazorpayTransfer[]>;
+  listTransferReversals(transferId: string): Promise<RazorpayReversal[]>;
+  reverseTransfer(transferId: string, input: { amount: number; notes: Record<string, string> }): Promise<RazorpayReversal>;
+  releaseTransfer(transferId: string): Promise<RazorpayTransfer>;
 }
 
 export class GatewayError extends Error {
@@ -50,7 +93,7 @@ export class GatewayError extends Error {
   }
 }
 
-export class RazorpayClient implements PaymentGateway {
+export class RazorpayClient implements PaymentGateway, RouteGateway {
   constructor(public keyId: string, private keySecret: string, private fetchImpl: typeof fetch = fetch) {}
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -71,8 +114,27 @@ export class RazorpayClient implements PaymentGateway {
     return data as T;
   }
 
-  createOrder(input: { amount: number; currency: string; receipt: string; notes: Record<string, string> }) {
+  createOrder(input: OrderInput) {
     return this.request<RazorpayOrder>('POST', '/orders', input);
+  }
+
+  async listPaymentTransfers(paymentId: string) {
+    const res = await this.request<{ items: RazorpayTransfer[] }>('GET', `/payments/${encodeURIComponent(paymentId)}/transfers`);
+    return res.items ?? [];
+  }
+
+  async listTransferReversals(transferId: string) {
+    const res = await this.request<{ items: RazorpayReversal[] }>('GET', `/transfers/${encodeURIComponent(transferId)}/reversals`);
+    return res.items ?? [];
+  }
+
+  reverseTransfer(transferId: string, input: { amount: number; notes: Record<string, string> }) {
+    return this.request<RazorpayReversal>('POST', `/transfers/${encodeURIComponent(transferId)}/reversals`, input);
+  }
+
+  /** Releases a transfer that was created on hold, so it settles to the business. */
+  releaseTransfer(transferId: string) {
+    return this.request<RazorpayTransfer>('PATCH', `/transfers/${encodeURIComponent(transferId)}`, { on_hold: false });
   }
 
   fetchPayment(paymentId: string) {

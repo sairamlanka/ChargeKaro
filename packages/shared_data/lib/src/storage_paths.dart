@@ -10,6 +10,9 @@ abstract final class StoragePaths {
   static const mediaBucket = 'station-media';
   static const maintenanceBucket = 'maintenance-photos';
   static const receiptsBucket = 'expense-receipts';
+  static const garageDocumentsBucket = 'garage-documents';
+  static const restaurantDocumentsBucket = 'restaurant-documents';
+  static const restaurantMediaBucket = 'restaurant-media';
 
   static String document({required String businessId, String? stationId, required String fileName}) =>
       '$businessId/${stationId ?? 'business'}/${_random()}${_ext(fileName)}';
@@ -19,6 +22,14 @@ abstract final class StoragePaths {
 
   static String maintenancePhoto({required String businessId, required String stationId, required String fileName}) =>
       '$businessId/$stationId/${_random()}${_ext(fileName)}';
+
+  /// garage-documents/{business}/{garage}/{random}.{ext}
+  static String garageDocument({required String businessId, required String garageId, required String fileName}) =>
+      '$businessId/$garageId/${_random()}${_ext(fileName)}';
+
+  /// restaurant-documents or restaurant-media/{business}/{restaurant}/{random}.{ext}
+  static String restaurantFile({required String businessId, required String restaurantId, required String fileName}) =>
+      '$businessId/$restaurantId/${_random()}${_ext(fileName)}';
 
   static String receipt({required DateTime date, required String fileName}) =>
       '${date.year}/${_random()}${_ext(fileName)}';

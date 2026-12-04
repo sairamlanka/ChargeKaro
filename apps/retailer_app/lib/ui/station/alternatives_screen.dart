@@ -73,7 +73,7 @@ class AlternativesScreen extends ConsumerWidget {
                   for (final (i, s) in list.indexed)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
-                      child: Entrance(index: i, child: StationCard(station: s, onOpen: () => context.push(slotsRoute(s)))),
+                      child: Entrance(index: i, child: StationCard(station: s, onOpen: () => context.push(stationStartPath(s.id, advance: ref.read(advanceBookingProvider))))),
                     ),
                 ]),
               ),

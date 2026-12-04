@@ -7,6 +7,11 @@ import 'package:shared_ui/shared_ui.dart';
 import 'package:shared_validation/shared_validation.dart';
 
 import '../../state.dart';
+import '../company/company_state.dart';
+import '../earnings/earnings_page.dart';
+import 'team_page.dart';
+
+export 'team_page.dart' show TeamPage;
 
 class MorePage extends ConsumerWidget {
   const MorePage({super.key});
@@ -16,6 +21,9 @@ class MorePage extends ConsumerWidget {
     final access = ref.watch(currentAccessProvider);
     final all = ref.watch(businessAccessProvider).value ?? const [];
     final unread = ref.watch(unreadNotificationsProvider).value ?? 0;
+    final teamBadge = ref.watch(pendingTeamRequestsProvider);
+    final company = ref.watch(myCompanyProvider).value;
+    final brandRequests = (access?.isOwner ?? false) ? (ref.watch(myCompanyLinksProvider).value?.requests.length ?? 0) : 0;
     Widget item(IconData icon, Color color, String title, VoidCallback onTap, {Widget? badge}) => ListTile(
           contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
           leading: Container(
@@ -53,9 +61,27 @@ class MorePage extends ConsumerWidget {
             child: Column(children: [
               item(Icons.notifications_rounded, Brand.ocean, 'Notifications', () => context.go('/more/notifications'),
                   badge: unread > 0 ? Badge(label: Text('$unread')) : null),
-              if (access?.can(BusinessPermission.reportsView) ?? false)
+              if (access != null && access.showsGarage)
+                item(Icons.car_repair_rounded, Brand.amber, 'Garages', () => context.go('/garages')),
+              if (access != null && access.showsRestaurant)
+                item(Icons.restaurant_rounded, const Color(0xFFDC2626), 'Restaurants and menu', () => context.go('/restaurant')),
+              if (access != null && access.isOwner)
+                item(Icons.tune_rounded, Brand.ocean, 'What we offer', () => showCapabilitiesSheet(context, ref, access)),
+              if (canSeeEarnings(access))
+                item(Icons.account_balance_wallet_rounded, Brand.green, 'Earnings and payouts', () => context.go('/more/earnings')),
+              if ((access?.can(BusinessPermission.reportsView) ?? false) && (access?.showsCharging ?? true))
                 item(Icons.insights_rounded, Brand.amber, 'Reports', () => context.go('/more/reports')),
-              if (access?.isOwner ?? false) item(Icons.groups_rounded, const Color(0xFF7C3AED), 'Team', () => context.go('/more/team')),
+              if (access != null &&
+                  access.role != BusinessMemberRole.stationStaff &&
+                  access.role != BusinessMemberRole.mechanic &&
+                  access.role != BusinessMemberRole.restaurantStaff)
+                item(Icons.groups_rounded, const Color(0xFF7C3AED), 'Team', () => context.go('/more/team'),
+                    badge: teamBadge > 0 ? Badge(label: Text('$teamBadge')) : null),
+              if (access != null && access.isOwner)
+                item(Icons.storefront_rounded, const Color(0xFF0B7A8C), access.companyName == null ? 'Brand / company' : 'Brand: ${access.companyName}',
+                    () => context.go('/more/brand'),
+                    badge: brandRequests > 0 ? Badge(label: Text('$brandRequests')) : null),
+              if (company != null) item(Icons.business_rounded, Brand.ocean, '${company.brandName} company dashboard', () => context.go('/company')),
               item(Icons.person_rounded, Brand.green, 'Account', () => context.go('/more/account')),
             ]),
           ),
@@ -75,177 +101,6 @@ class MorePage extends ConsumerWidget {
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
             ),
-          ),
-        ]),
-      ),
-    );
-  }
-}
-
-final _membersProvider = FutureProvider.autoDispose<List<BusinessMember>>((ref) {
-  final a = ref.watch(currentAccessProvider);
-  if (a == null) return const <BusinessMember>[];
-  return ref.watch(stationRepositoryProvider).members(a.businessId);
-});
-
-class TeamPage extends ConsumerWidget {
-  const TeamPage({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final stations = ref.watch(stationsProvider).value ?? const [];
-    return Scaffold(
-      appBar: AppBar(title: const Text('Team')),
-      floatingActionButton: FloatingActionButton.extended(
-        icon: const Icon(Icons.person_add_alt),
-        label: const Text('Add member'),
-        onPressed: () async {
-          if (await showModalBottomSheet<bool>(context: context, isScrollControlled: true, builder: (_) => _MemberSheet(stations: stations)) == true) {
-            ref.invalidate(_membersProvider);
-          }
-        },
-      ),
-      body: AsyncView(
-        value: ref.watch(_membersProvider),
-        onRetry: () => ref.invalidate(_membersProvider),
-        builder: (list) => ListView(padding: const EdgeInsets.only(bottom: 96), children: [
-          for (final m in list)
-            ListTile(
-              title: Text(m.fullName ?? m.email ?? 'Member'),
-              subtitle: Text([
-                m.email ?? '',
-                m.role.label,
-                if (m.role != BusinessMemberRole.owner)
-                  m.stationIds.isEmpty ? 'no stations' : stations.where((s) => m.stationIds.contains(s.id)).map((s) => s.name).join(', '),
-              ].where((s) => s.isNotEmpty).join(' · ')),
-              trailing: m.role == BusinessMemberRole.owner
-                  ? null
-                  : Row(mainAxisSize: MainAxisSize.min, children: [
-                      if (!m.active) const StatusChip('Removed'),
-                      if (m.active)
-                        IconButton(
-                          tooltip: 'Edit',
-                          icon: const Icon(Icons.edit_outlined),
-                          onPressed: () async {
-                            if (await showModalBottomSheet<bool>(
-                                    context: context, isScrollControlled: true, builder: (_) => _MemberSheet(stations: stations, member: m)) ==
-                                true) {
-                              ref.invalidate(_membersProvider);
-                            }
-                          },
-                        ),
-                      if (m.active)
-                        IconButton(
-                          tooltip: 'Remove',
-                          icon: const Icon(Icons.person_remove_outlined),
-                          onPressed: () async {
-                            final ok = await confirm(context,
-                                title: 'Remove ${m.fullName ?? m.email}?', message: 'They lose access immediately.', confirmLabel: 'Remove', destructive: true);
-                            if (ok && context.mounted && await runAction(context, () => ref.read(stationRepositoryProvider).revokeMember(m.id))) {
-                              ref.invalidate(_membersProvider);
-                            }
-                          },
-                        ),
-                    ]),
-            ),
-        ]),
-      ),
-    );
-  }
-}
-
-class _MemberSheet extends ConsumerStatefulWidget {
-  const _MemberSheet({required this.stations, this.member});
-  final List<Station> stations;
-  final BusinessMember? member;
-
-  @override
-  ConsumerState<_MemberSheet> createState() => _MemberSheetState();
-}
-
-class _MemberSheetState extends ConsumerState<_MemberSheet> {
-  final _email = TextEditingController();
-  late BusinessMemberRole _role = widget.member?.role ?? BusinessMemberRole.stationStaff;
-  late Set<String> _stations = {...?widget.member?.stationIds};
-  late Set<BusinessPermission> _perms = widget.member?.permissions ?? _defaults(_role);
-
-  static Set<BusinessPermission> _defaults(BusinessMemberRole r) => r == BusinessMemberRole.stationManager
-      ? {
-          BusinessPermission.stationEdit, BusinessPermission.availabilityEdit, BusinessPermission.pointsManage, BusinessPermission.pointsStatus,
-          BusinessPermission.bookingsView, BusinessPermission.bookingsCheckin, BusinessPermission.bookingsManage,
-          BusinessPermission.maintenanceReport, BusinessPermission.maintenanceManage, BusinessPermission.reportsView,
-        }
-      : {BusinessPermission.bookingsView, BusinessPermission.bookingsCheckin, BusinessPermission.pointsStatus, BusinessPermission.maintenanceReport};
-
-  @override
-  void dispose() {
-    _email.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final editing = widget.member != null;
-    final valid = (editing || Validators.email(_email.text) == null) && _stations.isNotEmpty;
-    return DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.9,
-      builder: (context, scroll) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-        child: ListView(controller: scroll, padding: const EdgeInsets.all(16), children: [
-          Text(editing ? 'Edit member' : 'Add a team member', style: Theme.of(context).textTheme.titleLarge),
-          if (!editing) ...[
-            const Text('They must first create a ChargeKaro Business account with this email.'),
-            const SizedBox(height: 8),
-            TextField(controller: _email, decoration: const InputDecoration(labelText: 'Email'), keyboardType: TextInputType.emailAddress, onChanged: (_) => setState(() {})),
-          ],
-          const SizedBox(height: 12),
-          SegmentedButton<BusinessMemberRole>(
-            segments: const [
-              ButtonSegment(value: BusinessMemberRole.stationManager, label: Text('Manager')),
-              ButtonSegment(value: BusinessMemberRole.stationStaff, label: Text('Staff')),
-            ],
-            selected: {_role},
-            onSelectionChanged: (s) => setState(() {
-              _role = s.first;
-              _perms = _defaults(_role);
-            }),
-          ),
-          const SizedBox(height: 12),
-          Text('Stations', style: Theme.of(context).textTheme.titleSmall),
-          for (final s in widget.stations)
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _stations.contains(s.id),
-              title: Text(s.name),
-              onChanged: (v) => setState(() => v == true ? _stations = {..._stations, s.id} : _stations = {..._stations}..remove(s.id)),
-            ),
-          Text('Permissions', style: Theme.of(context).textTheme.titleSmall),
-          for (final p in BusinessPermission.values)
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              value: _perms.contains(p),
-              title: Text(p.label),
-              onChanged: (v) => setState(() => v == true ? _perms = {..._perms, p} : _perms = {..._perms}..remove(p)),
-            ),
-          const SizedBox(height: 12),
-          FilledButton(
-            onPressed: !valid
-                ? null
-                : () async {
-                    final repo = ref.read(stationRepositoryProvider);
-                    final businessId = ref.read(currentAccessProvider)!.businessId;
-                    final ok = await runAction(context, () async {
-                      if (editing) {
-                        await repo.updateMember(widget.member!.id, _role, permissions: _perms, stationIds: _stations.toList());
-                      } else {
-                        await repo.addMember(businessId, _email.text, _role, permissions: _perms, stationIds: _stations.toList());
-                      }
-                    }, success: editing ? 'Member updated.' : 'Member added.');
-                    if (ok && context.mounted) Navigator.pop(context, true);
-                  },
-            child: Text(editing ? 'Save' : 'Add member'),
           ),
         ]),
       ),
@@ -400,8 +255,17 @@ class NotificationsPage extends ConsumerWidget {
                           refresh();
                         }
                         if (!context.mounted) return;
-                        if (n.bookingId != null) {
+                        final req = n.assistanceRequestId;
+                        if (n.category == NotificationCategory.assistance && req != null) {
+                          final isOffer = n.type == 'assistance.new_offer' || n.type == 'assistance.offer_withdrawn';
+                          context.go(n.garageId != null && !isOffer ? '/requests/$req?garage=${n.garageId}' : '/requests');
+                        } else if (n.category == NotificationCategory.assistance && n.garageId != null) {
+                          context.go('/garages/${n.garageId}');
+                        } else if (n.bookingId != null) {
                           context.go('/bookings/${n.bookingId}');
+                        } else if (n.type.startsWith('company.')) {
+                          const franchiseSide = {'company.link_request', 'company.linked', 'company.link_removed'};
+                          context.go(franchiseSide.contains(n.type) ? '/more/brand' : '/company');
                         } else if (n.stationId != null) {
                           context.go('/stations/${n.stationId}');
                         }
@@ -478,4 +342,43 @@ class _AccountPageState extends ConsumerState<AccountPage> {
       ]),
     );
   }
+}
+
+/// Owner turns charging, roadside assistance and food orders on or off.
+Future<void> showCapabilitiesSheet(BuildContext context, WidgetRef ref, BusinessAccess access) async {
+  final picked = await showModalBottomSheet<Set<BusinessCapability>>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) {
+      var caps = {...access.capabilities};
+      return StatefulBuilder(
+        builder: (ctx, setState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('What we offer', style: Theme.of(ctx).textTheme.titleLarge),
+              const SizedBox(height: 8),
+              for (final c in BusinessCapability.values)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: caps.contains(c),
+                  title: Text(c.label),
+                  subtitle: Text(switch (c) {
+                    BusinessCapability.charging => 'Customers book charging slots at your stations.',
+                    BusinessCapability.garage => 'Customers nearby send you breakdown requests.',
+                    BusinessCapability.restaurant => 'Customers charging nearby pre-order food from you.',
+                  }),
+                  onChanged: (v) => setState(() => caps = v! ? ({...caps, c}) : ({...caps}..remove(c))),
+                ),
+              const SizedBox(height: 8),
+              FilledButton(onPressed: caps.isEmpty ? null : () => Navigator.pop(ctx, caps), child: const Text('Save')),
+            ]),
+          ),
+        ),
+      );
+    },
+  );
+  if (picked == null || !context.mounted) return;
+  final ok = await runAction(context, () => ref.read(assistanceRepositoryProvider).setCapabilities(access.businessId, picked), success: 'Saved');
+  if (ok) ref.invalidate(businessAccessProvider);
 }

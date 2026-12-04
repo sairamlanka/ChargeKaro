@@ -1,0 +1,34 @@
+[
+  {
+    "role": "owner",
+    "member_id": "68955545-9eab-4da3-a079-83ebfb84edc3",
+    "garage_ids": [
+      "1f8ee9a0-7244-4999-9092-073cfb3cbe8e"
+    ],
+    "business_id": "87873220-9a30-4a65-8fb2-6238b970d86e",
+    "permissions": [
+      "station.edit",
+      "availability.edit",
+      "points.manage",
+      "points.status",
+      "bookings.view",
+      "bookings.checkin",
+      "bookings.manage",
+      "maintenance.report",
+      "maintenance.manage",
+      "documents.manage",
+      "reports.view",
+      "garage.edit",
+      "assist.respond",
+      "assist.manage"
+    ],
+    "station_ids": [],
+    "capabilities": [
+      "charging",
+      "garage"
+    ],
+    "business_name": "Fixture Garage Co",
+    "business_status": "active",
+    "business_status_reason": null
+  }
+]

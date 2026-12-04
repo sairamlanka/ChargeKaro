@@ -37,6 +37,30 @@ Future<void> callPhone(BuildContext context, String phone) async {
   if (!ok) messenger.showSnackBar(SnackBar(content: Text(msg)));
 }
 
+/// Heart toggle that stars a station for one-tap rebooking later.
+class FavouriteButton extends ConsumerWidget {
+  const FavouriteButton({super.key, required this.station});
+  final StationSummary station;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = context.l;
+    final on = ref.watch(favouriteStationsProvider).any((s) => s.id == station.id);
+    return IconButton(
+      tooltip: on ? l(K.removeFavourite) : l(K.addFavourite),
+      color: on ? Colors.redAccent : null,
+      icon: Icon(on ? Icons.favorite_rounded : Icons.favorite_border_rounded),
+      onPressed: () async {
+        final messenger = ScaffoldMessenger.of(context);
+        final added = await ref.read(favouriteStationsProvider.notifier).toggle(station);
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(added ? l(K.favouriteAdded) : l(K.favouriteRemoved))));
+      },
+    );
+  }
+}
+
 /// A small icon + text pill. Meaning is always in the text.
 class Pill extends StatelessWidget {
   const Pill(this.label, {super.key, this.icon, this.tone = StatusTone.neutral, this.dense = false});
@@ -120,13 +144,50 @@ class ConnectorChips extends StatelessWidget {
   Widget build(BuildContext context) {
     final f = RFmt(context.l);
     return Wrap(spacing: 6, runSpacing: 6, children: [
-      for (final c in types) Pill(c.label, icon: Icons.electrical_services_rounded, dense: true),
-      if (maxPowerKw != null) Pill(context.l(K.upToPower, {'p': f.power(maxPowerKw!)}), icon: Icons.speed_rounded, dense: true, tone: StatusTone.info),
+      for (final c in types)
+        SoftChip(c.label, icon: Icons.electrical_services_rounded, background: const Color(0xFFF3F4F6), foreground: const Color(0xFF111827)),
+      if (maxPowerKw != null)
+        SoftChip(context.l(K.upToPower, {'p': f.power(maxPowerKw!)}),
+            icon: Icons.bolt_rounded, background: const Color(0xFFDBEAFE), foreground: const Color(0xFF1D4ED8)),
     ]);
   }
 }
 
-/// The search-result card for one station.
+/// Small rounded chip with an icon (station card).
+class SoftChip extends StatelessWidget {
+  const SoftChip(this.label, {super.key, required this.icon, required this.background, required this.foreground, this.outlined = false});
+  final String label;
+  final IconData icon;
+  final Color background;
+  final Color foreground;
+  final bool outlined;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: outlined ? Colors.transparent : background,
+          borderRadius: BorderRadius.circular(20),
+          border: outlined ? Border.all(color: foreground.withValues(alpha: 0.5)) : null,
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 14, color: foreground),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(color: foreground, fontWeight: FontWeight.w700, fontSize: 12)),
+          ),
+        ]),
+      );
+}
+
+/// The search-result card for one station: photo (branded placeholder until
+/// stations have photos in search results), name, distance, address,
+/// a directions button under the distance, then facilities and power.
+/// Tapping the card goes on to the connector step (walk-in or advance, per
+/// the Advance switch). Only values the server sent are shown.
 class StationCard extends StatelessWidget {
   const StationCard({super.key, required this.station, required this.onOpen, this.compact = false, this.driving, this.arriveAt});
   final StationSummary station;
@@ -145,99 +206,118 @@ class StationCard extends StatelessWidget {
     final f = RFmt(l);
     final t = Theme.of(context);
     final s = station;
-    final now = DateTime.now();
-    final next = s.nextAvailable;
+    final muted = t.textTheme.labelSmall?.copyWith(color: t.colorScheme.onSurfaceVariant);
+    // One distance only. Near Me: the road distance and time (what
+    // Directions shows); without one, the straight-line distance as "~".
+    // Along My Route: how far into the trip (the detour is a chip below).
+    final big = t.textTheme.titleSmall?.copyWith(color: Brand.greenDeep, fontWeight: FontWeight.w800);
+    Widget dist(String value, String? caption) => Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text(value, key: const ValueKey('card-distance'), maxLines: 1, style: big, textAlign: TextAlign.end),
+          if (caption != null) Text(caption, style: muted, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.end),
+        ]);
+    // Along My Route: the road distance from the start when the routing
+    // service gave one, else the estimate along the route line.
+    final distance = s.alongRouteKm != null
+        ? dist(f.distance(driving?.distanceKm ?? s.alongRouteKm!), l(K.fromStart))
+        : driving != null
+            ? dist(f.distance(driving!.distanceKm), f.duration(Duration(minutes: driving!.durationMinutes)))
+            : s.distanceKm != null
+                ? dist(l(K.approxDistance, {'d': f.distance(s.distanceKm!)}), l(K.awayLabel))
+                : null;
     return Pressable(
       child: Card(
-        child: InkWell(
-          onTap: onOpen,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                _StationAvatar(s),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(s.name, style: t.textTheme.titleMedium, maxLines: 2, overflow: TextOverflow.ellipsis),
-                    const SizedBox(height: 2),
-                    Text(s.shortAddress, style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant), maxLines: 2, overflow: TextOverflow.ellipsis),
-                  ]),
-                ),
-                if (s.alongRouteKm != null) ...[
-                  // Route search: where on the trip, and the detour off it.
-                  const SizedBox(width: 8),
-                  Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    Text(f.distance(s.alongRouteKm!), style: t.textTheme.titleSmall?.copyWith(color: t.colorScheme.primary, fontWeight: FontWeight.w800)),
-                    Text(l(K.fromStart), style: t.textTheme.labelSmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
-                    if (s.offRouteKm != null && s.offRouteKm! > onRouteKm)
-                      Text(l(K.offRoute, {'d': f.distance(s.offRouteKm!)}), style: t.textTheme.labelSmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
-                  ]),
-                ] else if (s.distanceKm != null) ...[
-                  const SizedBox(width: 8),
-                  Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    Text(f.distance(s.distanceKm!), style: t.textTheme.titleSmall?.copyWith(color: t.colorScheme.primary, fontWeight: FontWeight.w800)),
-                    Text(l(K.straightLine), style: t.textTheme.labelSmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
-                    if (driving != null)
-                      Text(
-                        l(K.drivingDistance, {'d': f.distance(driving!.distanceKm), 'time': f.duration(Duration(minutes: driving!.durationMinutes))}),
-                        style: t.textTheme.labelSmall?.copyWith(color: t.colorScheme.onSurfaceVariant),
+        elevation: 0,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: BorderSide(color: t.colorScheme.outlineVariant.withValues(alpha: 0.5))),
+        shadowColor: Colors.transparent,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 16, offset: const Offset(0, 6))],
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: onOpen,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  _StationPhoto(s, size: compact ? 64 : 96),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Expanded(
+                          child: Text(s.name,
+                              style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800, height: 1.2), maxLines: 3, overflow: TextOverflow.ellipsis),
+                        ),
+                        if (distance != null) ...[const SizedBox(width: 8), ConstrainedBox(constraints: const BoxConstraints(maxWidth: 74), child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.topRight, child: distance))],
+                      ]),
+                      const SizedBox(height: 4),
+                      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        const Padding(padding: EdgeInsets.only(top: 1), child: Icon(Icons.location_on_rounded, size: 16, color: Brand.green)),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(s.shortAddress,
+                              style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant), maxLines: 2, overflow: TextOverflow.ellipsis),
+                        ),
+                        const SizedBox(width: 8),
+                        // Directions: a small green button under the distance.
+                        Tooltip(
+                          message: l(K.directions),
+                          child: Material(
+                            color: const Color(0xFFDCFCE7),
+                            borderRadius: BorderRadius.circular(12),
+                            child: InkWell(
+                              key: const ValueKey('card-directions'),
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => openDirections(context, s.latitude, s.longitude),
+                              child: const SizedBox(width: 38, height: 38, child: Icon(Icons.near_me_outlined, size: 20, color: Brand.greenDeep)),
+                            ),
+                          ),
+                        ),
+                      ]),
+                      // Route: a detour (there and back, so about twice the
+                      // distance from the route) as plain text, not a chip.
+                      if (s.offRouteKm != null && s.offRouteKm! > onRouteKm)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(l(K.detourAbout, {'d': f.distance(s.offRouteKm! * 2)}),
+                              key: const ValueKey('card-detour'), style: t.textTheme.bodySmall?.copyWith(color: const Color(0xFFB45309))),
+                        ),
+                      if (arriveAt != null && !s.open.openNow && s.openAt(arriveAt!))
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(l(K.openWhenYouReach), style: t.textTheme.bodySmall?.copyWith(color: Brand.greenDeep)),
+                        ),
+
+                    ]),
+                  ),
+                ]),
+                // Only what helps choose, in one row across the card (under
+                // the photo too): facilities and charging power. Status,
+                // connectors and the demo label are on the station page.
+                if (!compact && (s.maxPowerKw != null || s.parkingSpaces > 0 || s.amenities.isNotEmpty)) ...[
+                  const SizedBox(height: 10),
+                  Row(children: [
+                    Expanded(child: StationFacilitiesLine(s)),
+                    if (s.maxPowerKw != null) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        key: const ValueKey('card-power'),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(color: const Color(0xFFDBEAFE), borderRadius: BorderRadius.circular(999)),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          const Icon(Icons.bolt_rounded, size: 15, color: Color(0xFF1D4ED8)),
+                          const SizedBox(width: 2),
+                          Text(l(K.upToPower, {'p': f.power(s.maxPowerKw!)}),
+                              style: t.textTheme.labelMedium?.copyWith(color: const Color(0xFF1D4ED8), fontWeight: FontWeight.w800)),
+                        ]),
                       ),
+                    ],
                   ]),
                 ],
               ]),
-              const SizedBox(height: 12),
-              Wrap(spacing: 6, runSpacing: 6, children: [
-                StationStatusPill(s),
-                // Along My Route: right on the road, or a detour (there and
-                // back, so about twice the distance from the route).
-                if (s.offRouteKm != null)
-                  s.offRouteKm! <= onRouteKm
-                      ? Pill(l(K.onRoute), icon: Icons.check_circle_outline_rounded, tone: StatusTone.success, dense: true)
-                      : Pill(l(K.detourAbout, {'d': f.distance(s.offRouteKm! * 2)}), icon: Icons.turn_right_rounded, tone: StatusTone.warning, dense: true),
-                if (arriveAt != null) Pill(l(K.reachAbout, {'time': f.time(arriveAt!)}), icon: Icons.schedule_rounded, tone: StatusTone.info, dense: true),
-                if (arriveAt != null && !s.open.openNow && s.openAt(arriveAt!))
-                  Pill(l(K.openWhenYouReach), icon: Icons.lock_clock_rounded, tone: StatusTone.success, dense: true),
-                if (s.isDemo) Pill(l(K.demoStation), tone: StatusTone.warning, dense: true),
-              ]),
-              const SizedBox(height: 10),
-              ConnectorChips(s.connectorTypes, maxPowerKw: s.maxPowerKw),
-              if (!compact) ...[
-                const SizedBox(height: 10),
-                PointCountsLine(s.points, now: now),
-              ],
-              const Divider(height: 22),
-              Row(children: [
-                Expanded(
-                  child: next != null && s.bookable
-                      ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(l(K.nextFreeSlot), style: t.textTheme.labelSmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
-                          Text(f.whenStarts(next.startAt, now), style: t.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
-                        ])
-                      : Text(s.bookable ? l(K.noFreeSlot48h) : l(K.notBookableNow), style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
-                ),
-              ]),
-              if (!compact) ...[
-                const SizedBox(height: 12),
-                Row(children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => openDirections(context, s.latitude, s.longitude),
-                      icon: const Icon(Icons.directions_rounded, size: 18),
-                      label: Text(l(K.directions)),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: onOpen,
-                      icon: Icon(s.bookable ? Icons.event_available_rounded : Icons.info_outline_rounded, size: 18),
-                      label: Text(s.bookable ? l(K.viewSlots) : l(K.details)),
-                    ),
-                  ),
-                ]),
-              ],
-            ]),
+            ),
           ),
         ),
       ),
@@ -245,21 +325,91 @@ class StationCard extends StatelessWidget {
   }
 }
 
-class _StationAvatar extends StatelessWidget {
-  const _StationAvatar(this.s);
+/// Icon for a station facility.
+IconData amenityIcon(Amenity a) => switch (a) {
+      Amenity.restroom => Icons.wc_rounded,
+      Amenity.drinkingWater => Icons.water_drop_outlined,
+      Amenity.cafe => Icons.local_cafe_outlined,
+      Amenity.restaurant => Icons.restaurant_rounded,
+      Amenity.wifi => Icons.wifi_rounded,
+      Amenity.waitingLounge => Icons.weekend_outlined,
+      Amenity.shopping => Icons.shopping_bag_outlined,
+      Amenity.coveredParking => Icons.garage_outlined,
+      Amenity.cctv => Icons.videocam_outlined,
+      Amenity.wheelchairAccessible => Icons.accessible_rounded,
+      Amenity.airPump => Icons.tire_repair_rounded,
+      Amenity.atm => Icons.local_atm_rounded,
+      Amenity.open24x7 => Icons.schedule_rounded,
+    };
+
+/// The station's facilities as icon + short name: parking (when it has
+/// spaces) and its listed amenities, at most three, then "+N".
+class StationFacilitiesLine extends StatelessWidget {
+  const StationFacilitiesLine(this.s, {super.key, this.max = 3});
   final StationSummary s;
+  final int max;
 
   @override
-  Widget build(BuildContext context) => Container(
-        width: 46,
-        height: 46,
-        decoration: BoxDecoration(
-          gradient: s.bookable ? Brand.gradient : null,
-          color: s.bookable ? null : Theme.of(context).colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Icon(Icons.ev_station_rounded, color: s.bookable ? Colors.white : Theme.of(context).colorScheme.onSurfaceVariant),
-      );
+  Widget build(BuildContext context) {
+    final l = context.l;
+    final t = Theme.of(context);
+    final all = <(IconData, String)>[
+      if (s.parkingSpaces > 0) (Icons.local_parking_rounded, l(K.facilityParking)),
+      for (final a in s.amenities) (amenityIcon(a), a.label),
+    ];
+    if (all.isEmpty) return const SizedBox.shrink();
+    final style = t.textTheme.labelMedium?.copyWith(color: const Color(0xFF374151), fontWeight: FontWeight.w600);
+    // One line: shrinks a little rather than wrapping on narrow phones.
+    return FittedBox(
+      key: const ValueKey('card-facilities'),
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        for (final (i, (icon, label)) in all.take(max).indexed) ...[
+          if (i > 0) const SizedBox(width: 10),
+          Icon(icon, size: 15, color: Brand.green),
+          const SizedBox(width: 3),
+          Text(label, style: style),
+        ],
+        if (all.length > max) ...[
+          const SizedBox(width: 8),
+          Text('+${all.length - max}', style: style?.copyWith(color: Brand.greenDeep, fontWeight: FontWeight.w800)),
+        ],
+      ]),
+    );
+  }
+}
+
+/// Station picture. Search results carry no photos yet, so one of three
+/// sample station pictures is used, picked by the station id (the same
+/// station always gets the same one). Unbookable stations are greyed.
+class _StationPhoto extends StatelessWidget {
+  const _StationPhoto(this.s, {required this.size});
+  final StationSummary s;
+  final double size;
+
+  static const _pictures = ['assets/images/station_1.png', 'assets/images/station_2.png', 'assets/images/station_3.png'];
+
+  @override
+  Widget build(BuildContext context) {
+    final pick = _pictures[s.id.codeUnits.fold<int>(0, (a, b) => a + b) % _pictures.length];
+    final image = Image.asset(
+      pick,
+      width: size,
+      height: size * 0.82,
+      fit: BoxFit.cover,
+      errorBuilder: (_, _, _) => Container(
+        width: size,
+        height: size * 0.82,
+        decoration: const BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF0F5161), Color(0xFF16A34A)])),
+        child: Icon(Icons.ev_station_rounded, color: Colors.white, size: size * 0.4),
+      ),
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: s.bookable ? image : ColorFiltered(colorFilter: const ColorFilter.mode(Colors.grey, BlendMode.saturation), child: image),
+    );
+  }
 }
 
 /// Shows a slim animated banner when the device goes offline, and briefly
@@ -518,6 +668,11 @@ class AuroraHero extends StatelessWidget {
         SizedBox(width: double.infinity, child: child),
       ]);
 }
+
+/// Where a station's Start charging / Book slot button goes: the connector
+/// list first, then (walk-in) how much to charge or (advance) the
+/// connector's free times.
+String stationStartPath(String stationId, {required bool advance}) => '/station/$stationId/connectors?mode=${advance ? 'advance' : 'walkin'}';
 
 /// Station page (slot picker first), opened on the day of its next free slot.
 String slotsRoute(StationSummary s) {

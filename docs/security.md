@@ -62,6 +62,28 @@ header (constant-time compared to `CRON_SECRET`).
 * GitHub Actions uses placeholders for build checks; real values belong in
   repository/environment secrets used only by deployment jobs.
 
+## Hardening (November 2026)
+
+| Area | What runs | Where |
+|---|---|---|
+| Station staff | Read-only: see bookings only after the customer checks in, QR and manual check-in only, no export. Permissions clamped by trigger and in `BusinessAccess.can`. | `20261120000100`, business app |
+| Customer cancel | Customers cannot cancel a paid booking (409 `customer_cancel_disabled`); only an unpaid hold can be released. The ₹12 fee is non-refundable. | `20261120000100`, retail app |
+| Security center | `security_events`, `security_blocks`, `login_attempts`, `known_devices`, rate counters, request nonces. Admin page "Suspicious activity" (`security.read` / `security.manage`). | `20261120000200`, admin app |
+| Login lockout | 5 wrong passwords in 15 min locks the email for 15 min; 20 from one IP in an hour blocks the IP. Alerts to `SECURITY_ALERT_EMAIL` and the user; new-device alert. | `secure-login`, access token hook |
+| OTP / sign-up bombing | Block list, per-number and per-IP limits, captcha after 3 sends when `CAPTCHA_SECRET` (Cloudflare Turnstile) is set. | `withOtpGuard` in `_shared/security.ts` |
+| Scraping | Public read RPCs wrapped with a per-IP limit (120/min, 2,000/hour, in `platform_settings.security`). | `private.guard_public_read` |
+| Replay | `x-ck-nonce` + `x-ck-ts` on payments and check-in functions; logs by default, refuses with `REPLAY_PROTECTION=enforce`. | `checkReplay` |
+| Price tampering / Razorpay | Server recalculates price; amount mismatch and bad signatures are logged as critical. | payments functions, webhook |
+| Two-step sign-in | TOTP for platform staff and business owners. DB needs aal2 for anyone with a verified factor, or for all staff/owners when `security.mfa_required` is on. Apps make admins and owners enrol at next sign-in. Admins can reset a lost authenticator (audited). | `20261120000300`, `TwoFactorGate` |
+| Grants | No TRUNCATE/REFERENCES/TRIGGER for client roles; anon cannot write tables. | `20261120000300` |
+| Dev OTP | If `dev_otp.sql` was ever loaded, `dev_otp_code` only answers for `messaging_test_numbers`, 10 per IP per hour, every lookup logged. | `20261120000300` |
+| CORS | Only origins in `CORS_ALLOWED_ORIGINS` (default: the Netlify admin site) plus localhost. Add a new domain by updating that secret. Apps send no Origin and are unaffected. | `_shared/cors.ts` |
+| Admin web headers | CSP, HSTS, X-Frame-Options DENY, nosniff, Referrer-Policy, Permissions-Policy. | `apps/admin_panel/web/_headers` |
+| Apps | Tokens in Keystore/Keychain (`flutter_secure_storage`); FLAG_SECURE on OTP and payment screens; root/emulator check and Play Integrity, log only; R8 + `--obfuscate`; certificate pinning to a set of root CAs when built with `CERT_PINNING=true`. | `shared_data/lib/src/security`, `SecurityChannel.kt` |
+| Partner data | `connector-availability` (demo by default) and a static-IP relay for partner APIs that need IP allow-listing. | `supabase/functions/connector-availability`, `relay/` |
+
+Secrets: `SECURITY_ALERT_EMAIL`, `CORS_ALLOWED_ORIGINS`, optional `CAPTCHA_SECRET`, `REPLAY_PROTECTION`, `PLAY_INTEGRITY_SA_JSON`, `RELAY_MODE`, `RELAY_URL`, `RELAY_SECRET`, `STATION_PARTNERS_JSON`.
+
 ## Not claimed
 
 The platform does not claim compliance with any regulation (for example CEA

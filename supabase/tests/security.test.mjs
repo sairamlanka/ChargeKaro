@@ -93,7 +93,8 @@ describe('cross-business isolation', () => {
     assert.equal(await count(customer.id, 'bookings', 'id = $1', [bookingA.id]), 1);
     await rejectsWith(as(customer.id, (q) => q(`select qr_token from public.bookings`)), { sqlstate: '42501' });
     const qr = await rpc(customer.id, 'get_my_booking_qr', [bookingA.id]);
-    assert.equal(qr.qr_payload, `CKB1:${bookingA.qr_token}`);
+    assert.match(qr.qr_payload, /^CKB2:[A-Za-z0-9_-]{43}$/, 'a fresh hashed token, not the legacy column');
+    await rejectsWith(as(customer.id, (q) => q(`select token_hash from public.booking_qr_tokens`)), { sqlstate: '42501' });
     await rejectsWith(rpc(other.id, 'get_my_booking_qr', [bookingA.id]), { status: 404 });
     await rejectsWith(rpc(a.owner.id, 'get_my_booking_qr', [bookingA.id]), { status: 404 });
   });
@@ -105,8 +106,16 @@ describe('cross-business isolation', () => {
 });
 
 describe('station staff permissions', () => {
-  test('staff can view bookings of the assigned station but not manage the station', async () => {
-    assert.equal(await count(staffA.id, 'bookings', 'id = $1', [bookingA.id]), 1);
+  test('staff see a booking only after check-in, and cannot manage the station', async () => {
+    assert.equal(await count(staffA.id, 'bookings', 'id = $1', [bookingA.id]), 0, 'not checked in yet');
+    await rejectsWith(rpc(staffA.id, 'get_station_booking', [bookingA.id]), { status: 404 });
+    await sql(`update public.bookings set checked_in_at = now() where id = $1`, [bookingA.id]);
+    try {
+      assert.equal(await count(staffA.id, 'bookings', 'id = $1', [bookingA.id]), 1);
+      assert.equal((await rpc(staffA.id, 'get_station_booking', [bookingA.id])).id, bookingA.id);
+    } finally {
+      await sql(`update public.bookings set checked_in_at = null where id = $1`, [bookingA.id]);
+    }
     const r = await as(staffA.id, (q) => q(`update public.stations set description = 'x' where id = $1 returning id`, [a.stationId]));
     assert.equal(r.length, 0);
     await rejectsWith(rpc(staffA.id, 'close_station_temporarily', [a.stationId, ist(2, 0).toISOString(), 'x', true]), { status: 403 });
@@ -115,16 +124,12 @@ describe('station staff permissions', () => {
     assert.equal(await count(staffA.id, 'station_documents'), 0, 'documents.manage is not a staff permission');
   });
 
-  test('staff may set operational status (manual) and report maintenance', async () => {
-    const res = await rpc(staffA.id, 'set_charging_point_status', [a.pointIds[0], 'in_use', 'Walk-in customer']);
-    assert.equal(res.status_source, 'manual');
-    await rejectsWith(rpc(staffA.id, 'set_charging_point_status', [a.pointIds[0], 'disabled', null]), { status: 403 });
-    const reportId = await rpc(staffA.id, 'report_maintenance_issue', [a.stationId, a.pointIds[0], 'Cable damaged', 'Outer sheath cut', 'high', true]);
-    const point = await one(`select operational_status from public.charging_points where id = $1`, [a.pointIds[0]]);
-    assert.equal(point.operational_status, 'maintenance');
-    await rejectsWith(rpc(staffA.id, 'update_maintenance_report', [reportId, 'resolved', 'Replaced', true]), { status: 403 });
-    await rpc(a.owner.id, 'update_maintenance_report', [reportId, 'resolved', 'Cable replaced', true]);
-    assert.equal((await one(`select operational_status from public.charging_points where id = $1`, [a.pointIds[0]])).operational_status, 'available');
+  test('staff are read-only: no point status changes and no maintenance reports', async () => {
+    await rejectsWith(rpc(staffA.id, 'set_charging_point_status', [a.pointIds[0], 'in_use', 'Walk-in customer']), { status: 403 });
+    await rejectsWith(rpc(staffA.id, 'report_maintenance_issue', [a.stationId, a.pointIds[0], 'Cable damaged', 'Outer sheath cut', 'high', true]),
+      { status: 403 });
+    const perms = await one(`select permissions from public.business_members where user_id = $1`, [staffA.id]);
+    assert.deepEqual(perms.permissions, ['bookings.checkin', 'bookings.view']);
   });
 
   test('clients cannot claim telemetry as the status source', async () => {
@@ -142,8 +147,10 @@ describe('station staff permissions', () => {
   });
 
   test('station staff cannot be granted account-management permissions', async () => {
-    await rejectsWith(rpc(a.owner.id, 'add_business_member', [a.businessId, (await createUser('x')).email, 'station_staff', ['documents.manage'], []]),
-      { sqlstate: '23514' });
+    const x = await createUser('x');
+    await rpc(a.owner.id, 'add_business_member', [a.businessId, x.email, 'station_staff', ['documents.manage', 'bookings.manage', 'bookings.view'], []]);
+    const m = await one(`select permissions from public.business_members where user_id = $1`, [x.id]);
+    assert.deepEqual(m.permissions, ['bookings.view'], 'staff permissions are trimmed to view + check-in');
     await rejectsWith(rpc(a.owner.id, 'add_business_member', [a.businessId, (await createUser('x')).email, 'owner', null, []]),
       { status: 422, code: 'cannot_add_owner' });
   });

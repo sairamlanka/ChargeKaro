@@ -10,6 +10,7 @@ import '../../state/providers.dart';
 import '../../state/search.dart';
 import '../common/format.dart';
 import '../common/widgets.dart';
+import 'ratings.dart';
 import 'report_sheet.dart';
 
 /// What the customer needs to know about a station, shown below the slot
@@ -20,8 +21,12 @@ import 'report_sheet.dart';
 /// are left out: the fee is shown on the payment page and the phone only
 /// after booking, so customers book in the app instead of calling.
 class StationInfo extends ConsumerWidget {
-  const StationInfo({super.key, required this.detail});
+  const StationInfo({super.key, required this.detail, this.showHeader = true});
   final StationDetail detail;
+
+  /// False on the station page, whose header card already shows the
+  /// address, status, distance and directions.
+  final bool showHeader;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -62,17 +67,17 @@ class StationInfo extends ConsumerWidget {
       ),
       SectionCard(
         title: l(K.openingHours),
-        child: _HoursList(summary: s),
+        child: StationHoursList(summary: s),
       ),
       SectionCard(
         title: l(K.feesTitle),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          InfoLine(icon: Icons.bolt_rounded, label: l(K.chargingCost), value: l(K.chargingCostBody)),
+          InfoLine(icon: Icons.bolt_rounded, label: l(K.chargingCost), value: _priceText(l, detail)),
           if (s.paymentMethods.isNotEmpty)
             InfoLine(icon: Icons.payments_outlined, label: l(K.payAtStationWith), value: s.paymentMethods.map((m) => m.label).join(', ')),
         ]),
       ),
-      SectionCard(title: l(K.bookingRules), child: _RulesList(policy: detail.policy)),
+      StationRatingsSection(stationId: s.id),
       if (s.amenities.isNotEmpty || s.parkingSpaces > 0)
         SectionCard(
           title: l(K.facilities),
@@ -93,6 +98,11 @@ class StationInfo extends ConsumerWidget {
       ),
     ];
 
+    if (!showHeader) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        for (final w in sections) Padding(padding: const EdgeInsets.only(bottom: 12), child: w),
+      ]);
+    }
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(l(K.aboutStation), style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
       const SizedBox(height: 4),
@@ -121,6 +131,15 @@ class StationInfo extends ConsumerWidget {
       for (final w in sections) Padding(padding: const EdgeInsets.only(bottom: 12), child: w),
     ]);
   }
+}
+
+/// Published energy prices (paid at the station), or the generic note.
+String _priceText(L l, StationDetail d) {
+  final prices = [for (final p in d.points) ?p.pricePerKwh]..sort((a, b) => a.paise.compareTo(b.paise));
+  if (prices.isEmpty) return l(K.chargingCostBody);
+  final low = prices.first.format();
+  final high = prices.last.format();
+  return '${l(K.pricePerKwh, {'price': low == high ? low : '$low–$high'})} · ${l(K.chargingCostBody)}';
 }
 
 class _UnavailableCard extends StatelessWidget {
@@ -217,32 +236,9 @@ String pointReason(L l, String? reason) => switch (reason) {
       'maintenance' => l(K.pointMaintenance),
       'out_of_service' => l(K.pointOutOfService),
       'booking_disabled' => l(K.pointNoBookings),
+      'walk_in_only' => l(K.advanceWalkInOnly),
       _ => l(K.pointUnavailable),
     };
-
-class _RulesList extends StatelessWidget {
-  const _RulesList({required this.policy});
-  final SlotPolicy policy;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = context.l;
-    final f = RFmt(l);
-    final p = policy;
-    return Column(children: [
-      InfoLine(icon: Icons.timelapse_rounded, label: l(K.ruleDuration), value: l(K.ruleDurationValue, {'min': f.duration(Duration(minutes: p.minBookingMinutes)), 'max': f.duration(Duration(minutes: p.maxBookingMinutes)), 'step': p.slotMinutes})),
-      InfoLine(icon: Icons.event_rounded, label: l(K.ruleWindow), value: l(K.ruleWindowValue, {'mins': p.minAdvanceMinutes, 'days': p.maxAdvanceDays})),
-      InfoLine(
-        icon: Icons.login_rounded,
-        label: l(K.ruleArrival),
-        value: l(K.ruleArrivalValue, {'before': p.reportBeforeMinutes, 'grace': p.arrivalGraceMinutes}),
-      ),
-      InfoLine(icon: Icons.person_off_outlined, label: l(K.ruleNoShow), value: p.autoNoShow ? l(K.ruleNoShowAuto, {'grace': p.arrivalGraceMinutes}) : l(K.ruleNoShowManual)),
-      InfoLine(icon: Icons.more_time_rounded, label: l(K.ruleExtension), value: l(K.ruleExtensionValue)),
-      if (p.bufferMinutes > 0) InfoLine(icon: Icons.space_bar_rounded, label: l(K.ruleBuffer), value: l(K.ruleBufferValue, {'mins': p.bufferMinutes})),
-    ]);
-  }
-}
 
 /// Along My Route: the extra distance and time of stopping at a station,
 /// from the route through it. Keyed by station; the trip comes from search.
@@ -308,8 +304,8 @@ class _TripCard extends ConsumerWidget {
 }
 
 /// Weekly hours, or "unavailable" when the station has not listed them.
-class _HoursList extends StatelessWidget {
-  const _HoursList({required this.summary});
+class StationHoursList extends StatelessWidget {
+  const StationHoursList({super.key, required this.summary});
   final StationSummary summary;
 
   @override
@@ -343,5 +339,312 @@ class _HoursList extends StatelessWidget {
           ]),
         ),
     ]);
+  }
+}
+
+/// Top of the station page: photo with the ChargeKaro Partner badge, name
+/// with the verified tick, rating (only when customers have rated), the
+/// address, operator, status and distance (tap for directions), and an
+/// info strip (power, hours, parking, lounge) with only what is known.
+class StationHeaderCard extends ConsumerWidget {
+  const StationHeaderCard({super.key, required this.detail});
+  final StationDetail detail;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = context.l;
+    final t = Theme.of(context);
+    final s = detail.summary;
+    final reviews = ref.watch(stationReviewsProvider(s.id)).value;
+    const ink = Color(0xFF111827);
+    const muted = Color(0xFF6B7280);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 16, offset: const Offset(0, 6))],
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(flex: 9, child: StationHeaderPhoto(summary: s)),
+          const SizedBox(width: 12),
+          Expanded(
+            flex: 11,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: s.name),
+                  const WidgetSpan(
+                    alignment: PlaceholderAlignment.middle,
+                    child: Padding(padding: EdgeInsets.only(left: 4), child: Icon(Icons.verified_rounded, size: 18, color: Color(0xFF16A34A))),
+                  ),
+                ]),
+                key: const ValueKey('station-title'),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800, color: ink, height: 1.2),
+              ),
+              if (reviews != null && reviews.count > 0 && reviews.average != null) ...[
+                const SizedBox(height: 4),
+                Container(
+                  key: const ValueKey('station-rating'),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: const Color(0xFFE5E7EB)),
+                  ),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    const Icon(Icons.star_rounded, size: 16, color: Color(0xFFF59E0B)),
+                    const SizedBox(width: 3),
+                    Text('${reviews.average!.toStringAsFixed(1)} (${reviews.count})',
+                        style: t.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w800, color: ink)),
+                  ]),
+                ),
+              ],
+              const SizedBox(height: 6),
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Padding(padding: EdgeInsets.only(top: 1), child: Icon(Icons.location_on_rounded, size: 15, color: Color(0xFF16A34A))),
+                const SizedBox(width: 3),
+                Expanded(child: Text(s.fullAddress, maxLines: 3, overflow: TextOverflow.ellipsis, style: t.textTheme.bodySmall?.copyWith(color: ink))),
+              ]),
+              if (s.operatorName != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2, left: 18),
+                  child: Text(l(K.operatedBy, {'name': s.operatorName}), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.textTheme.labelSmall?.copyWith(color: muted)),
+                ),
+              // No status or distance here: the slots below say what is free.
+              if (s.isDemo) ...[
+                const SizedBox(height: 8),
+                Pill(l(K.demoStation), tone: StatusTone.warning, dense: true),
+              ],
+            ]),
+          ),
+        ]),
+        _InfoStrip(summary: s, points: detail.points),
+      ]),
+    );
+  }
+}
+
+class StationHeaderPhoto extends StatelessWidget {
+  const StationHeaderPhoto({super.key, required this.summary});
+  final StationSummary summary;
+
+  static const _pictures = ['assets/images/station_1.png', 'assets/images/station_2.png', 'assets/images/station_3.png'];
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l;
+    // No station photos yet: the same sample picture the result card shows.
+    final pick = _pictures[summary.id.codeUnits.fold<int>(0, (a, b) => a + b) % _pictures.length];
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: AspectRatio(
+        aspectRatio: 1.1,
+        child: Stack(fit: StackFit.expand, children: [
+          Image.asset(
+            pick,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => const DecoratedBox(
+              decoration: BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF0F5161), Color(0xFF16A34A)])),
+              child: Icon(Icons.ev_station_rounded, color: Colors.white, size: 48),
+            ),
+          ),
+          Positioned(
+            left: 6,
+            bottom: 6,
+            right: 6,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(8)),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.verified_user_rounded, size: 12, color: Color(0xFF4ADE80)),
+                  const SizedBox(width: 3),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(l(K.chargeKaroPartner), maxLines: 1, style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Power, hours, parking and AC/DC charging, separated by thin lines;
+/// only items the station has data for.
+class _InfoStrip extends StatelessWidget {
+  const _InfoStrip({required this.summary, required this.points});
+  final StationSummary summary;
+  final List<PointInfo> points;
+
+  /// "DC & AC", "DC fast" or "AC only", from the station's charging points.
+  (IconData, String)? _currentItem(L l) {
+    final types = {for (final p in points) p.currentType};
+    if (types.isEmpty) return null;
+    final dc = types.contains(CurrentType.dc);
+    final ac = types.contains(CurrentType.ac);
+    return (Icons.electrical_services_rounded, l(dc && ac ? K.infoDcAc : dc ? K.infoDcOnly : K.infoAcOnly));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l;
+    final f = RFmt(l);
+    final t = Theme.of(context);
+    final s = summary;
+    final hours = s.is24x7
+        ? l(K.infoOpen24)
+        : s.open.openNow
+            ? (s.open.closesMinute != null ? l(K.openUntil, {'time': f.minutesOfDay(s.open.closesMinute!)}) : l(K.statusOpen))
+            : (s.open.opensNextMinute != null ? l(K.opensAt, {'time': f.minutesOfDay(s.open.opensNextMinute!)}) : l(K.statusClosedNow));
+    final items = <(IconData, String)>[
+      if (s.maxPowerKw != null) (Icons.bolt_rounded, l(K.upToPower, {'p': f.power(s.maxPowerKw!)})),
+      if (s.hours.isNotEmpty) (Icons.schedule_rounded, hours),
+      if (s.parkingSpaces > 0) (Icons.local_parking_rounded, l(K.infoParking, {'n': s.parkingSpaces})),
+      ?_currentItem(l),
+    ];
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Container(
+      key: const ValueKey('station-info-strip'),
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+      decoration: BoxDecoration(color: const Color(0xFFF0FDF4), borderRadius: BorderRadius.circular(14)),
+      child: IntrinsicHeight(
+        child: Row(children: [
+          for (final (i, (icon, text)) in items.indexed) ...[
+            if (i > 0) const VerticalDivider(width: 8, color: Color(0xFFD1D5DB), indent: 4, endIndent: 4),
+            Expanded(
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(icon, color: const Color(0xFF15803D), size: 24),
+                const SizedBox(height: 4),
+                Text(text,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: t.textTheme.labelMedium?.copyWith(color: const Color(0xFF111827), fontWeight: FontWeight.w700, height: 1.2)),
+              ]),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
+}
+
+/// Small cards under the slots: charging price, payment, facilities and
+/// ratings. A card without data is left out.
+class StationInfoCards extends ConsumerWidget {
+  const StationInfoCards({super.key, required this.detail});
+  final StationDetail detail;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = context.l;
+    final s = detail.summary;
+    final reviews = ref.watch(stationReviewsProvider(s.id)).value;
+    final prices = [for (final p in detail.points) ?p.pricePerKwh]..sort((a, b) => a.paise.compareTo(b.paise));
+    final facilities = [if (s.parkingSpaces > 0) l(K.facilityParking), for (final a in s.amenities) a.label];
+    final cards = <Widget>[
+      if (prices.isNotEmpty)
+        _InfoCard(
+          key: const ValueKey('card-cost'),
+          icon: Icons.bolt_rounded,
+          title: l(K.pricePerKwh, {'price': prices.first.format() == prices.last.format() ? prices.first.format() : '${prices.first.format()}–${prices.last.format()}'}),
+          subtitle: l(K.chargingCost),
+        ),
+      if (s.paymentMethods.isNotEmpty)
+        _InfoCard(
+          key: const ValueKey('card-payment'),
+          icon: Icons.credit_card_rounded,
+          title: s.paymentMethods.take(3).map((m) => m.label).join(', '),
+          subtitle: l(K.paymentShort),
+        ),
+      if (facilities.isNotEmpty)
+        _InfoCard(
+          key: const ValueKey('card-facilities-info'),
+          icon: Icons.storefront_rounded,
+          title: l(K.facilities),
+          subtitle: facilities.length > 4 ? l(K.andMore, {'list': facilities.take(4).join(', ')}) : facilities.join(', '),
+        ),
+      if (reviews != null && reviews.count > 0 && reviews.average != null)
+        _InfoCard(
+          key: const ValueKey('card-ratings'),
+          icon: Icons.star_rounded,
+          iconColor: const Color(0xFFF59E0B),
+          title: l(K.ratingsTitle),
+          subtitle: '${reviews.average!.toStringAsFixed(1)} (${reviews.count})',
+          action: l(K.viewReviews),
+          onTap: () => showModalBottomSheet<void>(
+            context: context,
+            showDragHandle: true,
+            isScrollControlled: true,
+            builder: (_) => SafeArea(
+              child: SingleChildScrollView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), child: StationRatingsSection(stationId: s.id)),
+            ),
+          ),
+        ),
+    ];
+    if (cards.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(builder: (context, box) {
+      final perRow = box.maxWidth >= 560 ? 4 : 2;
+      final w = (box.maxWidth - (perRow - 1) * 10) / perRow;
+      return Wrap(spacing: 10, runSpacing: 10, children: [for (final c in cards) SizedBox(width: w, child: c)]);
+    });
+  }
+}
+
+class _InfoCard extends StatelessWidget {
+  const _InfoCard({super.key, required this.icon, required this.title, required this.subtitle, this.iconColor = const Color(0xFF16A34A), this.action, this.onTap});
+  final IconData icon;
+  final Color iconColor;
+  final String title;
+  final String subtitle;
+  final String? action;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      elevation: 0,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 112),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFFE5E7EB))),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(icon, color: iconColor, size: 24),
+            const SizedBox(height: 6),
+            Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800, color: const Color(0xFF111827))),
+            Text(subtitle, maxLines: 3, overflow: TextOverflow.ellipsis, style: t.textTheme.bodySmall?.copyWith(color: const Color(0xFF374151))),
+            if (action != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Flexible(
+                    child: Text(action!,
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: t.textTheme.labelMedium?.copyWith(color: const Color(0xFF15803D), fontWeight: FontWeight.w800)),
+                  ),
+                  const Icon(Icons.chevron_right_rounded, size: 18, color: Color(0xFF15803D)),
+                ]),
+              ),
+          ]),
+        ),
+      ),
+    );
   }
 }

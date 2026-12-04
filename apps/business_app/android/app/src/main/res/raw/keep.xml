@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The roadside request alarm is looked up by name, so keep it in release builds. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@raw/chargekaro_alert" />

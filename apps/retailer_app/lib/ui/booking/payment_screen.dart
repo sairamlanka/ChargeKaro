@@ -143,7 +143,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
     final outcome = await showModalBottomSheet<bool>(
       context: context,
       useSafeArea: true,
-      builder: (ctx) => _MockCheckoutSheet(amount: b.fee.format()),
+      builder: (ctx) => _MockCheckoutSheet(amount: b.total.format()),
     );
     if (!mounted) return;
     try {
@@ -244,7 +244,9 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => SecureScreen(child: _content(context));
+
+  Widget _content(BuildContext context) {
     final l = context.l;
     if (_loading) return Scaffold(appBar: AppBar(title: Text(l(K.payment))), body: const SlowLoading());
     final b = _b;
@@ -306,7 +308,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
         return FallbackView(
           icon: Icons.currency_rupee_rounded,
           title: l(K.slotLostTitle),
-          message: l(K.slotLostBody, {'fee': b.fee.format()}),
+          message: l(K.slotLostBody, {'fee': b.total.format()}),
           tone: StatusTone.warning,
           actions: [
             FallbackAction(l(K.viewBooking), () => context.go('/booking/${b.id}'), icon: Icons.receipt_long_rounded, primary: true),
@@ -357,9 +359,14 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
           child: Column(children: [
             Text(l(K.amountToPay), style: t.textTheme.labelLarge?.copyWith(color: Colors.white70)),
             const SizedBox(height: 4),
-            Text(b.fee.format(), style: t.textTheme.displaySmall?.copyWith(color: Colors.white, fontWeight: FontWeight.w800)),
+            Text(b.total.format(), style: t.textTheme.displaySmall?.copyWith(color: Colors.white, fontWeight: FontWeight.w800)),
             const SizedBox(height: 4),
-            Text(l(K.bookingFeeOnly), style: t.textTheme.bodySmall?.copyWith(color: Colors.white70), textAlign: TextAlign.center),
+            Text(
+                b.prepaid
+                    ? l(K.prepaidBreakdown, {'charge': b.chargeAmount.format(), 'fee': b.fee.format()})
+                    : l(K.bookingFeeOnly),
+                key: const ValueKey('pay-breakdown'),
+                style: t.textTheme.bodySmall?.copyWith(color: Colors.white70), textAlign: TextAlign.center),
             const SizedBox(height: 12),
             if (expires != null) HoldCountdown(expiresAt: expires, onExpired: _reload),
           ]),
@@ -388,7 +395,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
             onChanged: _paying ? null : (v) => setState(() => _agreed = v ?? false),
-            title: Text(l(K.payConsent, {'fee': b.fee.format()})),
+            title: Text(l(b.prepaid ? K.payConsentPrepaid : K.payConsent, {'fee': b.fee.format()})),
             subtitle: Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
@@ -401,7 +408,7 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
           ),
           const SizedBox(height: 8),
           GradientButton(
-            label: _attempt == _Attempt.none && b.payment == null ? l(K.payFee, {'fee': b.fee.format()}) : l(K.tryPaymentAgain),
+            label: _attempt == _Attempt.none && b.payment == null ? l(K.payFee, {'fee': b.total.format()}) : l(K.tryPaymentAgain),
             icon: Icons.lock_rounded,
             busy: _paying,
             onPressed: _polling || !_agreed ? null : _pay,

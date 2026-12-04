@@ -1,4 +1,5 @@
-// Booking-fee payment handlers. Pure functions over injected ports (Db,
+// Booking payment handlers (booking fee, plus the prepaid charging bill for
+// walk-ins, split to the station's business with Razorpay Route). Pure functions over injected ports (Db,
 // PaymentGateway) so the full flow is unit-tested without network access.
 //
 // Trust rules
@@ -11,7 +12,15 @@
 import type { Db } from './db.ts';
 import { HttpError } from './http.ts';
 import { log } from './log.ts';
-import { GatewayError, type PaymentGateway, type RazorpayPayment, verifyPaymentSignature, verifyWebhookSignature } from './razorpay.ts';
+import {
+  GatewayError,
+  type PaymentGateway,
+  type RazorpayPayment,
+  type RouteGateway,
+  verifyPaymentSignature,
+  verifyWebhookSignature,
+} from './razorpay.ts';
+import { recordFoodPayment, recordFoodRefundEvent } from './food_payments.ts';
 
 const ORDER_ID = /^order_[A-Za-z0-9]{6,40}$/;
 const PAYMENT_ID = /^pay_[A-Za-z0-9]{6,40}$/;
@@ -24,6 +33,10 @@ interface PreparedOrder {
   receipt: string;
   hold_expires_at: string;
   existing_gateway_order_id: string | null;
+  booking_fee_paise?: number;
+  charge_amount_paise?: number;
+  /** Route: the business's linked account and its share, held until charging is done. */
+  transfer?: { account: string; amount_paise: number } | null;
 }
 
 export async function createOrder(deps: { db: Db; gateway: PaymentGateway }, userId: string, bookingId: unknown) {
@@ -41,6 +54,8 @@ export async function createOrder(deps: { db: Db; gateway: PaymentGateway }, use
     currency: prepared.currency,
     booking_id: bookingId,
     hold_expires_at: prepared.hold_expires_at,
+    booking_fee_paise: prepared.booking_fee_paise ?? prepared.amount_paise,
+    charge_amount_paise: prepared.charge_amount_paise ?? 0,
   });
   if (prepared.existing_gateway_order_id) {
     return response(prepared.existing_gateway_order_id);
@@ -50,6 +65,17 @@ export async function createOrder(deps: { db: Db; gateway: PaymentGateway }, use
     currency: prepared.currency,
     receipt: prepared.receipt,
     notes: { booking_id: bookingId },
+    ...(prepared.transfer
+      ? {
+        transfers: [{
+          account: prepared.transfer.account,
+          amount: prepared.transfer.amount_paise,
+          currency: prepared.currency,
+          on_hold: true,
+          notes: { booking_id: bookingId, receipt: prepared.receipt },
+        }],
+      }
+      : {}),
   });
   if (order.amount !== prepared.amount_paise || order.currency !== prepared.currency) {
     log('error', 'payment.order_amount_mismatch', { booking_id: bookingId, order_id: order.id });
@@ -62,7 +88,10 @@ export async function createOrder(deps: { db: Db; gateway: PaymentGateway }, use
     p_currency: order.currency,
     p_receipt: prepared.receipt,
   });
-  log('info', 'payment.order_created', { booking_id: bookingId, order_id: order.id });
+  if (prepared.transfer) {
+    await deps.db.rpc('record_payment_order_transfer', { p_gateway_order_id: order.id });
+  }
+  log('info', 'payment.order_created', { booking_id: bookingId, order_id: order.id, route: Boolean(prepared.transfer) });
   return response(order.id);
 }
 
@@ -207,9 +236,15 @@ async function dispatchWebhook(db: Db, event: WebhookEvent): Promise<'processed'
       try {
         await recordPayment(db, p);
       } catch (err) {
-        // Orders not created by this platform (e.g. other products on the account).
-        if (err instanceof HttpError && err.code === 'payment_order_not_found') return 'ignored';
-        throw err;
+        if (!(err instanceof HttpError && err.code === 'payment_order_not_found')) throw err;
+        // Not a booking order: maybe a food pre-order.
+        try {
+          await recordFoodPayment(db, p);
+        } catch (foodErr) {
+          // Orders not created by this platform (e.g. other products on the account).
+          if (foodErr instanceof HttpError && foodErr.code === 'payment_order_not_found') return 'ignored';
+          throw foodErr;
+        }
       }
       return 'processed';
     }
@@ -218,6 +253,7 @@ async function dispatchWebhook(db: Db, event: WebhookEvent): Promise<'processed'
     case 'refund.failed': {
       const r = event.payload?.refund?.entity;
       if (!r) return 'ignored';
+      if (await recordFoodRefundEvent(db, event.event, r)) return 'processed';
       const notes = Array.isArray(r.notes) ? {} : (r.notes ?? {});
       const refundId = typeof notes.refund_id === 'string' && UUID.test(notes.refund_id) ? notes.refund_id : null;
       try {
@@ -251,13 +287,41 @@ interface ClaimedRefund {
   amount_paise: number;
   idempotency_key: string;
   reason: string;
+  /** Route: charging money to take back from the business's transfer before refunding. */
+  reverse_paise?: number;
+  gateway_reversal_id?: string | null;
 }
 
-export async function processRefunds(deps: { db: Db; gateway: PaymentGateway }, limit = 20) {
+/** Thrown when a Route transfer isn't visible yet; the refund is offered again later. */
+class NotReady extends Error {}
+
+/**
+ * Takes the charging part of a refund back from the business's (on-hold)
+ * transfer. Idempotent: a reversal already made for this refund is reused.
+ */
+async function reverseForRefund(db: Db, route: RouteGateway, r: ClaimedRefund) {
+  const transfers = await route.listPaymentTransfers(r.gateway_payment_id);
+  const transfer = transfers[0];
+  if (!transfer) throw new NotReady('transfer not created yet');
+  const existing = (await route.listTransferReversals(transfer.id)).find((x) =>
+    !Array.isArray(x.notes) && x.notes?.refund_id === r.refund_id
+  );
+  const reversal = existing ?? await route.reverseTransfer(transfer.id, {
+    amount: r.reverse_paise!,
+    notes: { refund_id: r.refund_id },
+  });
+  await db.rpc('record_refund_reversal', { p_refund_id: r.refund_id, p_gateway_reversal_id: reversal.id });
+}
+
+export async function processRefunds(deps: { db: Db; gateway: PaymentGateway & Partial<RouteGateway> }, limit = 20) {
   const claimed = await deps.db.rpc<ClaimedRefund[]>('claim_refunds', { p_limit: limit });
   const summary = { claimed: claimed.length, submitted: 0, failed: 0, retry_later: 0 };
   for (const r of claimed) {
     try {
+      if ((r.reverse_paise ?? 0) > 0 && !r.gateway_reversal_id) {
+        if (!deps.gateway.listPaymentTransfers) throw new Error('Route is not available on this gateway');
+        await reverseForRefund(deps.db, deps.gateway as RouteGateway, r);
+      }
       // A previous attempt may have reached Razorpay before crashing: reuse it.
       const existing = (await deps.gateway.listRefunds(r.gateway_payment_id)).find((x) =>
         !Array.isArray(x.notes) && x.notes?.refund_id === r.refund_id
@@ -278,6 +342,11 @@ export async function processRefunds(deps: { db: Db; gateway: PaymentGateway }, 
       });
       summary.submitted++;
     } catch (err) {
+      if (err instanceof NotReady) {
+        await deps.db.rpc('release_refund_claim', { p_refund_id: r.refund_id, p_note: err.message });
+        summary.retry_later++;
+        continue;
+      }
       if (err instanceof GatewayError && err.status >= 400 && err.status < 500) {
         // Permanent rejection (e.g. already fully refunded): record and alert finance.
         await deps.db.rpc('record_refund_result', {
@@ -295,6 +364,51 @@ export async function processRefunds(deps: { db: Db; gateway: PaymentGateway }, 
         log('warn', 'refund.retry_later', { refund_id: r.refund_id, error: err instanceof Error ? err.message : String(err) });
         summary.retry_later++;
       }
+    }
+  }
+  return summary;
+}
+
+// ---------------------------------------------------------------------------
+// Route payouts: release the business's transfer once charging is done
+// ---------------------------------------------------------------------------
+
+interface ClaimedSettlement {
+  booking_id: string;
+  gateway_payment_id: string;
+  transfer_id: string | null;
+  linked_account_id: string | null;
+  payout_paise: number | null;
+}
+
+/**
+ * Releases held Route transfers for completed charges (after any refund for
+ * unused units has been reversed). Failures are recorded and retried; after
+ * several failures the payout is marked failed and admins are alerted.
+ */
+export async function processSettlements(deps: { db: Db; gateway: RouteGateway }, limit = 20) {
+  const claimed = await deps.db.rpc<ClaimedSettlement[]>('claim_settlements', { p_limit: limit });
+  const summary = { claimed: claimed.length, released: 0, retry_later: 0 };
+  for (const s of claimed) {
+    let transferId = s.transfer_id;
+    try {
+      if (!transferId) {
+        const transfers = await deps.gateway.listPaymentTransfers(s.gateway_payment_id);
+        transferId = transfers.find((t) => !s.linked_account_id || t.recipient === s.linked_account_id)?.id ?? null;
+      }
+      if (!transferId) throw new Error('Route transfer not found for this payment');
+      await deps.gateway.releaseTransfer(transferId);
+      await deps.db.rpc('record_settlement_release', { p_booking_id: s.booking_id, p_transfer_id: transferId, p_error: null });
+      summary.released++;
+    } catch (err) {
+      const message = err instanceof GatewayError ? `${err.code}: ${err.message}` : err instanceof Error ? err.message : String(err);
+      log('warn', 'settlement.retry_later', { booking_id: s.booking_id, error: message });
+      await deps.db.rpc('record_settlement_release', {
+        p_booking_id: s.booking_id,
+        p_transfer_id: transferId,
+        p_error: message.slice(0, 500),
+      });
+      summary.retry_later++;
     }
   }
   return summary;

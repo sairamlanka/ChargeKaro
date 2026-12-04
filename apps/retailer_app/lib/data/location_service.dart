@@ -57,13 +57,15 @@ class DeviceLocationService implements LocationService {
 
   Future<LocationOutcome> _current() async {
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) return const LocationFailed(LocationProblem.servicesOff);
+      // Ask for the permission first, even with location turned off, so
+      // "Allow location" always shows Android's permission prompt.
       var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) permission = await Geolocator.requestPermission();
       if (permission == LocationPermission.deniedForever) return const LocationFailed(LocationProblem.deniedForever);
       if (permission == LocationPermission.denied || permission == LocationPermission.unableToDetermine) {
         return const LocationFailed(LocationProblem.denied);
       }
+      if (!await Geolocator.isLocationServiceEnabled()) return const LocationFailed(LocationProblem.servicesOff);
       try {
         final p = await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 12)),

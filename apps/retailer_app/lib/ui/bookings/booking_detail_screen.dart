@@ -12,8 +12,11 @@ import '../../state/providers.dart';
 import '../common/fallback.dart';
 import '../common/format.dart';
 import '../common/widgets.dart';
+import '../food/food_widgets.dart';
 import '../station/report_sheet.dart';
 import 'booking_widgets.dart';
+import '../station/ratings.dart';
+import 'support_sheet.dart';
 
 class BookingDetailScreen extends ConsumerWidget {
   const BookingDetailScreen({super.key, required this.bookingId});
@@ -67,7 +70,6 @@ class _Detail extends ConsumerWidget {
     final b = booking;
     final now = DateTime.now();
     final phase = b.phaseAt(now);
-    final active = phase == CustomerPhase.confirmed || phase == CustomerPhase.checkedIn;
     final upcoming = b.isUpcomingAt(now);
     final stationClosed = b.stationStatus != null && b.stationStatus != StationStatus.active;
 
@@ -90,8 +92,12 @@ class _Detail extends ConsumerWidget {
         ),
       if (phase == CustomerPhase.paymentProcessing) _Banner(text: l(K.paymentProcessingBody), tone: StatusTone.info),
       if (phase == CustomerPhase.paidSlotLost) _Banner(text: l(K.slotLostBody, {'fee': b.fee.format()}), tone: StatusTone.warning),
-      if (active && b.endAt.isAfter(now)) BookingQrCard(booking: b),
+      if (phase == CustomerPhase.confirmed && b.endAt.isAfter(now)) BookingQrCard(booking: b),
+      if (phase == CustomerPhase.checkedIn && b.checkedInAt != null)
+        _Banner(text: l(K.arrivalVerified, {'time': f.time(b.checkedInAt!)}), tone: StatusTone.success),
       if (phase == CustomerPhase.confirmed && b.endAt.isAfter(now)) ArrivalCard(booking: b, now: now),
+      if (b.status == BookingStatus.confirmed || b.status == BookingStatus.arrived || b.status == BookingStatus.inProgress || b.status == BookingStatus.completed)
+        FoodForBookingCard(bookingId: b.id),
       SectionCard(
         title: l(K.stationLabel),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -103,12 +109,18 @@ class _Detail extends ConsumerWidget {
           InfoLine(icon: Icons.event_rounded, label: l(K.date), value: f.dayLong(b.startAt)),
           InfoLine(icon: Icons.schedule_rounded, label: l(K.time), value: '${f.timeRange(b.startAt, b.endAt)} ${l(K.istSuffix)}', emphasize: true),
           InfoLine(icon: Icons.timelapse_rounded, label: l(K.duration), value: f.duration(b.duration)),
+          if (b.originalStartAt != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(l(K.rescheduledFrom, {'when': f.dateTime(b.originalStartAt!)}), style: t.textTheme.bodySmall),
+            ),
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [
             OutlinedButton.icon(onPressed: () => openDirections(context, b.latitude, b.longitude), icon: const Icon(Icons.directions_rounded), label: Text(l(K.directions))),
             if (b.stationPhone != null)
               OutlinedButton.icon(onPressed: () => callPhone(context, b.stationPhone!), icon: const Icon(Icons.call_rounded), label: Text(l(K.call))),
-            OutlinedButton.icon(onPressed: () => context.push('/station/${b.stationId}'), icon: const Icon(Icons.ev_station_rounded), label: Text(l(K.bookAgain))),
+            OutlinedButton.icon(onPressed: () => context.push(bookAgainPath(b)), icon: const Icon(Icons.ev_station_rounded), label: Text(l(K.bookAgain))),
+            FilledButton.tonalIcon(onPressed: () => showBookingSupport(context, b), icon: const Icon(Icons.support_agent_rounded), label: Text(l(K.getHelp))),
           ]),
         ]),
       ),
@@ -132,23 +144,30 @@ class _Detail extends ConsumerWidget {
           Text(l(K.chargingCostBody), style: t.textTheme.bodySmall),
         ]),
       ),
+      if (phase == CustomerPhase.completed || phase == CustomerPhase.checkedIn) RateStationCard(booking: b),
+      if ((phase == CustomerPhase.confirmed || phase == CustomerPhase.pendingPayment) && b.endAt.isAfter(now)) _DriverCard(booking: b),
       SectionCard(
         title: l(K.notificationsTitle),
         trailing: TextButton(onPressed: () => _resendEmail(context, ref, b), child: Text(l(K.emailReceipt))),
-        child: DeliveryStatus(messages: b.messages),
+        // Message history is deleted 90 days after the booking.
+        child: b.messages.isEmpty && now.difference(b.endAt) > const Duration(days: 90)
+            ? Text(l(K.messagesExpired), style: Theme.of(context).textTheme.bodySmall)
+            : DeliveryStatus(messages: b.messages),
       ),
       if (b.events.isNotEmpty) SectionCard(title: l(K.historyTitle), child: _Timeline(events: b.events)),
       SectionCard(
         title: l(K.needHelp),
         child: Column(children: [
-          if (upcoming || active)
+          if (b.canReschedule)
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.event_busy_rounded, color: t.colorScheme.error),
-              title: Text(l(K.cancelBooking)),
-              subtitle: Text(l(K.cancelBookingHint)),
-              onTap: () => showCancelSheet(context, ref, b),
+              leading: Icon(Icons.edit_calendar_rounded, color: t.colorScheme.primary),
+              title: Text(l(K.reschedule)),
+              subtitle: Text(l(K.rescheduleHint, {'fee': b.fee.isZero ? l(K.free) : b.fee.format()})),
+              onTap: () => context.push('/booking/${b.id}/reschedule'),
             ),
+          // Customers cannot cancel a paid booking (refund abuse). The ₹12
+          // fee is non-refundable; rescheduling is still allowed.
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.report_problem_outlined),
@@ -324,122 +343,136 @@ Future<void> _resendEmail(BuildContext context, WidgetRef ref, CustomerBooking b
   ctrl.dispose();
   if (email == null) return;
   try {
-    await ref.read(retailRepositoryProvider).resendEmail(b.id, email: email);
-    messenger.showSnackBar(SnackBar(content: Text(l(K.emailQueued, {'email': maskEmail(email)}))));
+    final queued = await ref.read(retailRepositoryProvider).resendEmail(b.id, email: email);
+    ref.invalidate(profileProvider);
+    if (queued) {
+      messenger.showSnackBar(SnackBar(content: Text(l(K.emailQueued, {'email': maskEmail(email)}))));
+    } else {
+      messenger.showSnackBar(SnackBar(
+        content: Text(l(K.emailVerifyNeeded)),
+        action: context.mounted ? SnackBarAction(label: l(K.emailVerifyAction), onPressed: () => context.push('/profile/verify-email?send=1')) : null,
+      ));
+    }
     ref.invalidate(bookingProvider(b.id));
   } catch (e) {
     messenger.showSnackBar(SnackBar(content: Text(localizedFailureMessage(l, failureOf(e)))));
   }
 }
 
-/// Explains what cancelling means for this booking (refund or not, per the
-/// policy) before asking for confirmation.
-Future<void> showCancelSheet(BuildContext context, WidgetRef ref, CustomerBooking b) => showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => _CancelSheet(booking: b),
-    );
-
-final _previewProvider = FutureProvider.autoDispose.family<CancellationPreview, String>(
-  (ref, id) => ref.watch(retailRepositoryProvider).previewCancellation(id),
-);
-
-class _CancelSheet extends ConsumerStatefulWidget {
-  const _CancelSheet({required this.booking});
+/// Who will charge: the account holder, or someone else (family, fleet).
+/// Staff see the driver's name; the driver gets the booking by SMS.
+class _DriverCard extends ConsumerWidget {
+  const _DriverCard({required this.booking});
   final CustomerBooking booking;
 
   @override
-  ConsumerState<_CancelSheet> createState() => _CancelSheetState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = context.l;
+    final b = booking;
+    final own = ref.watch(profileProvider).value?.fullName ?? '';
+    return SectionCard(
+      title: l(K.whoIsCharging),
+      child: Row(children: [
+        Icon(b.bookedForOther ? Icons.person_pin_circle_outlined : Icons.person_outline_rounded),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(b.bookedForOther
+              ? l(K.driverOther, {'name': b.customerName ?? '', 'phone': b.driverPhone == null ? '' : ' · ${b.driverPhone}'})
+              : l(K.driverMe, {'name': own.isEmpty ? (b.customerName ?? '') : own})),
+        ),
+        TextButton(
+          onPressed: () => _edit(context, ref),
+          child: Text(b.bookedForOther ? l(K.driverChange) : l(K.driverSomeoneElse)),
+        ),
+      ]),
+    );
+  }
+
+  Future<void> _edit(BuildContext context, WidgetRef ref) async {
+    final b = booking;
+    final result = await showModalBottomSheet<(String?, String?)>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _DriverSheet(booking: b),
+    );
+    if (result == null || !context.mounted) return;
+    final l = context.l;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref.read(retailRepositoryProvider).setDriver(b.id, name: result.$1, phone: result.$2);
+      ref.invalidate(bookingProvider(b.id));
+      ref.invalidate(myBookingsProvider);
+      messenger.showSnackBar(SnackBar(content: Text(l(K.driverSaved))));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(localizedFailureMessage(l, failureOf(e)))));
+    }
+  }
 }
 
-class _CancelSheetState extends ConsumerState<_CancelSheet> {
-  bool _busy = false;
-  Object? _error;
-  bool _done = false;
+class _DriverSheet extends StatefulWidget {
+  const _DriverSheet({required this.booking});
+  final CustomerBooking booking;
 
-  Future<void> _cancel() async {
+  @override
+  State<_DriverSheet> createState() => _DriverSheetState();
+}
+
+class _DriverSheetState extends State<_DriverSheet> {
+  late final _name = TextEditingController(text: widget.booking.bookedForOther ? widget.booking.customerName : '');
+  late final _phone = TextEditingController(text: (widget.booking.driverPhone ?? '').replaceFirst('+91', ''));
+  String? _nameError;
+  String? _phoneError;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _phone.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final l = context.l;
+    final name = _name.text.trim();
+    final digits = _phone.text.replaceAll(RegExp(r'[^0-9]'), '');
     setState(() {
-      _busy = true;
-      _error = null;
+      _nameError = name.isEmpty ? l(K.driverName) : null;
+      _phoneError = digits.isNotEmpty && !RegExp(r'^[6-9][0-9]{9}$').hasMatch(digits) ? l(K.errInvalidPhone) : null;
     });
-    try {
-      await ref.read(retailRepositoryProvider).cancel(widget.booking.id);
-      ref.invalidate(bookingProvider(widget.booking.id));
-      ref.invalidate(myBookingsProvider);
-      if (mounted) setState(() => _done = true);
-    } catch (e) {
-      if (mounted) setState(() => _error = e);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    if (_nameError != null || _phoneError != null) return;
+    Navigator.of(context).pop((name, digits.isEmpty ? null : '+91$digits'));
   }
 
   @override
   Widget build(BuildContext context) {
     final l = context.l;
-    final f = RFmt(l);
     final t = Theme.of(context);
-    if (_done) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const SuccessCheck(size: 72),
-          const SizedBox(height: 12),
-          Text(l(K.cancelledTitle), style: t.textTheme.titleLarge),
-          const SizedBox(height: 6),
-          Text(l(K.cancelledBody), textAlign: TextAlign.center),
-          const SizedBox(height: 16),
-          FilledButton(onPressed: () => Navigator.pop(context), child: Text(l(K.done))),
-        ]),
-      );
-    }
-    final preview = ref.watch(_previewProvider(widget.booking.id));
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-      child: preview.when(
-        loading: () => const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator())),
-        error: (e, _) => FailureView(error: e, compact: true, onRetry: () => ref.invalidate(_previewProvider(widget.booking.id))),
-        data: (p) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(l(K.cancelBookingQ), style: t.textTheme.titleLarge),
-          const SizedBox(height: 4),
-          Text(f.slot(widget.booking.startAt, widget.booking.endAt), style: t.textTheme.bodySmall),
-          const SizedBox(height: 16),
-          if (!p.allowed)
-            _Banner(
-              tone: StatusTone.warning,
-              text: switch (p.reason) {
-                'cancellation_window_closed' => l(K.errCancelWindow),
-                'payment_in_progress' => l(K.cancelPaymentInProgress),
-                _ => l(K.errNotCancellable),
-              },
-            )
-          else ...[
-            _Banner(
-              tone: p.refundEligible ? StatusTone.success : StatusTone.warning,
-              text: widget.booking.fee.isZero
-                  ? l(K.cancelNoFee)
-                  : (p.refundEligible ? l(K.cancelRefund, {'amount': p.refundAmount.format()}) : l(K.cancelNoRefund, {'fee': widget.booking.fee.format()})),
-            ),
-            if (p.refundEligible && p.refundUntil != null)
-              Padding(padding: const EdgeInsets.only(top: 8), child: Text(l(K.refundUntil, {'when': f.dateTime(p.refundUntil!)}), style: t.textTheme.bodySmall)),
-            if (!p.policyConfirmed)
-              Padding(padding: const EdgeInsets.only(top: 8), child: Pill(l(K.policyProvisional), icon: Icons.info_outline_rounded, tone: StatusTone.warning)),
-          ],
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Text(localizedFailureMessage(l, failureOf(_error!)), style: TextStyle(color: t.colorScheme.error)),
-            ),
-          const SizedBox(height: 20),
-          if (p.allowed)
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: t.colorScheme.error, foregroundColor: t.colorScheme.onError, minimumSize: const Size.fromHeight(52)),
-              onPressed: _busy ? null : _cancel,
-              child: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : Text(l(K.confirmCancel)),
-            ),
+      padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.of(context).viewInsets.bottom),
+      child: SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(l(K.whoIsCharging), style: t.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          Text(l(K.driverHint, {'ref': widget.booking.reference}), style: t.textTheme.bodySmall),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _name,
+            textCapitalization: TextCapitalization.words,
+            maxLength: 80,
+            decoration: InputDecoration(labelText: l(K.driverName), errorText: _nameError, prefixIcon: const Icon(Icons.person_outline_rounded), counterText: ''),
+          ),
           const SizedBox(height: 8),
-          TextButton(onPressed: () => Navigator.pop(context), child: Text(l(K.keepBooking))),
+          TextField(
+            controller: _phone,
+            keyboardType: TextInputType.phone,
+            maxLength: 10,
+            decoration: InputDecoration(labelText: l(K.driverPhone), prefixText: '+91 ', errorText: _phoneError, prefixIcon: const Icon(Icons.phone_iphone_rounded), counterText: ''),
+            onSubmitted: (_) => _save(),
+          ),
+          const SizedBox(height: 12),
+          FilledButton(onPressed: _save, child: Text(l(K.save))),
+          if (widget.booking.bookedForOther)
+            TextButton(onPressed: () => Navigator.of(context).pop((null, null)), child: Text(l(K.driverIllDrive))),
         ]),
       ),
     );

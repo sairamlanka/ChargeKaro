@@ -6,6 +6,7 @@ import '../export/csv.dart';
 import '../export/download.dart';
 import '../providers.dart';
 import '../widgets/finance_chart.dart';
+import 'finance_ledger.dart';
 import 'finance_page.dart';
 
 const _names = {'day': 'Daily', 'week': 'Weekly', 'month': 'Monthly'};
@@ -41,6 +42,8 @@ class FinanceReportsTab extends ConsumerWidget {
           Text('Use the Booking revenue and Expenses tabs to export line items.',
               style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
         ]),
+        const SizedBox(height: 16),
+        const StreamProfitAndLoss(),
         const SizedBox(height: 16),
         AsyncView(
           value: series,

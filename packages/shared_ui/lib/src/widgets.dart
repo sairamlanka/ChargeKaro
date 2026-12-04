@@ -213,29 +213,43 @@ class _Ring extends StatelessWidget {
 
 /// A number on a [HeroHeader]: white, counting up.
 class HeroStat extends StatelessWidget {
-  const HeroStat({super.key, required this.label, required this.count, this.icon});
+  const HeroStat({super.key, required this.label, required this.count, this.icon, this.onTap});
 
   final String label;
   final num count;
   final IconData? icon;
 
+  /// Opens the page behind the number. Null keeps the stat static.
+  final VoidCallback? onTap;
+
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context);
-    return Container(
+    final radius = BorderRadius.circular(16);
+    final body = Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: radius,
         border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Expanded(child: CountUp(count, style: t.textTheme.headlineSmall?.copyWith(color: Colors.white, fontWeight: FontWeight.w800))),
           if (icon != null) Icon(icon, size: 18, color: Colors.white70),
+          if (onTap != null) const Icon(Icons.chevron_right_rounded, size: 18, color: Colors.white70),
         ]),
         Text(label, maxLines: 2, style: t.textTheme.labelMedium?.copyWith(color: Colors.white.withValues(alpha: 0.8))),
       ]),
+    );
+    if (onTap == null) return body;
+    return Semantics(
+      button: true,
+      label: label,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(borderRadius: radius, onTap: onTap, child: body),
+      ),
     );
   }
 }

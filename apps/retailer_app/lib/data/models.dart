@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_models/shared_models.dart';
 
@@ -215,13 +217,22 @@ class StationSummary {
 
 @immutable
 class ConnectorInfo {
-  const ConnectorInfo(this.number, this.type, this.maxPowerKw);
-  factory ConnectorInfo.fromJson(Json j) =>
-      ConnectorInfo(j.integer('number', 1), ConnectorType.parse(j.strOrNull('type')), j['max_power_kw'] == null ? null : j.number('max_power_kw'));
+  const ConnectorInfo(this.number, this.type, this.maxPowerKw, {this.advance = true});
+  factory ConnectorInfo.fromJson(Json j) => ConnectorInfo(
+        j.integer('number', 1),
+        ConnectorType.parse(j.strOrNull('type')),
+        j['max_power_kw'] == null ? null : j.number('max_power_kw'),
+        // Servers before the advance-booking switch don't send it: bookable.
+        advance: j['advance_booking'] == null || j.boolean('advance_booking'),
+      );
 
   final int number;
   final ConnectorType type;
   final double? maxPowerKw;
+
+  /// The owner opened this connector for advance booking. Without it the
+  /// connector takes walk-ins only.
+  final bool advance;
 }
 
 @immutable
@@ -241,6 +252,7 @@ class PointInfo {
     this.statusUpdatedAt,
     this.unavailableReason,
     this.restrictionsNote,
+    this.pricePerKwh,
   });
 
   factory PointInfo.fromJson(Json j) => PointInfo(
@@ -258,6 +270,7 @@ class PointInfo {
         restrictionsNote: j.strOrNull('restrictions_note'),
         maxBookingMinutes: j.integer('max_booking_minutes', 120),
         connectors: j.objects('connectors').map(ConnectorInfo.fromJson).toList(),
+        pricePerKwh: j['price_per_kwh_paise'] == null ? null : Money(j.integer('price_per_kwh_paise', 0)),
       );
 
   final String id;
@@ -275,7 +288,37 @@ class PointInfo {
   final int maxBookingMinutes;
   final List<ConnectorInfo> connectors;
 
+  /// Energy price at this point, paid at the station. Null = not published.
+  final Money? pricePerKwh;
+
   String get label => name == null || name!.isEmpty ? code : '$code · $name';
+
+  /// Has a connector open for advance booking.
+  bool get takesAdvance => connectors.any((c) => c.advance);
+
+  /// This point as advance booking sees it: only its advance connectors,
+  /// and not bookable (reason `walk_in_only`) when it has none.
+  PointInfo advanceOnly() {
+    if (connectors.every((c) => c.advance)) return this;
+    final kept = connectors.where((c) => c.advance).toList();
+    return PointInfo(
+      id: id,
+      code: code,
+      name: name,
+      currentType: currentType,
+      maxPowerKw: maxPowerKw,
+      vehicleTypes: vehicleTypes,
+      status: status,
+      telemetry: telemetry,
+      statusUpdatedAt: statusUpdatedAt,
+      bookable: bookable && kept.isNotEmpty,
+      unavailableReason: kept.isEmpty ? (unavailableReason ?? 'walk_in_only') : unavailableReason,
+      restrictionsNote: restrictionsNote,
+      maxBookingMinutes: maxBookingMinutes,
+      connectors: kept,
+      pricePerKwh: pricePerKwh,
+    );
+  }
 }
 
 @immutable
@@ -501,7 +544,8 @@ class SlotGrid {
       bookingFee: Money(j.integer('booking_fee_paise', 0)),
       generatedAt: j.dateTimeOrNull('generated_at') ?? DateTime.now().toUtc(),
       unavailableReason: UnavailableReason.parse(j.strOrNull('unavailable_reason')),
-      points: [for (final p in j.objects('points')) PointSlots(PointInfo.fromJson(p), p.objects('cells').map(SlotCell.fromJson).toList())],
+      // Slots are for booking ahead: only connectors open for it count.
+      points: [for (final p in j.objects('points')) PointSlots(PointInfo.fromJson(p).advanceOnly(), p.objects('cells').map(SlotCell.fromJson).toList())],
     );
   }
 
@@ -722,6 +766,30 @@ class RoutePlan {
   final List<(double, double)> path;
 
   List<List<double>> get pathJson => [for (final (lat, lng) in path) [lat, lng]];
+
+  /// Length of [path] in km, measured the way search_stations_along_route
+  /// measures it. The simplified line cuts corners, so it is shorter than
+  /// the road ([distanceKm]).
+  double get lineKm {
+    var sum = 0.0;
+    for (var i = 1; i < path.length; i++) {
+      final (lat1, lng1) = path[i - 1];
+      final (lat2, lng2) = path[i];
+      final dx = (lng2 - lng1) * 111.320 * math.cos(lat1 * math.pi / 180);
+      final dy = (lat2 - lat1) * 110.574;
+      sum += math.sqrt(dx * dx + dy * dy);
+    }
+    return sum;
+  }
+
+  /// Turns a distance along [path] (as the server reports "from start")
+  /// into road km, so a station 120 km in by road says 120 km, not 112.
+  double roadKmAlong(double lineAlongKm) {
+    final line = lineKm;
+    if (line <= 0 || distanceKm <= 0) return lineAlongKm;
+    final k = (distanceKm / line).clamp(1.0, 1.6);
+    return math.min(distanceKm, lineAlongKm * k);
+  }
 }
 
 /// Driving distance and time by road (route-plan function).
@@ -907,6 +975,7 @@ class CustomerBooking {
     required this.fee,
     required this.stationName,
     required this.stationAddress,
+    this.stationArea = '',
     required this.latitude,
     required this.longitude,
     required this.pointCode,
@@ -932,6 +1001,18 @@ class CustomerBooking {
     this.refunds = const [],
     this.messages = const [],
     this.events = const [],
+    this.checkinOpensAt,
+    this.checkinClosesAt,
+    this.rescheduleCount = 0,
+    this.canReschedule = false,
+    this.originalStartAt,
+    this.myRating,
+    this.myReviewComment,
+    this.bookedForOther = false,
+    this.driverPhone,
+    this.chargeAmount = const Money.zero(),
+    this.chargeKwh,
+    this.deliveredKwh,
   });
 
   factory CustomerBooking.fromJson(Object? json) {
@@ -964,6 +1045,7 @@ class CustomerBooking {
       customerName: j.strOrNull('customer_display_name'),
       stationName: s.strOrNull('name') ?? '',
       stationAddress: addr,
+      stationArea: [s.strOrNull('address_line1'), s.strOrNull('city')].whereType<String>().where((x) => x.isNotEmpty).join(', '),
       latitude: s.number('latitude', 0),
       longitude: s.number('longitude', 0),
       stationPhone: s.strOrNull('contact_phone'),
@@ -978,8 +1060,52 @@ class CustomerBooking {
       refunds: j.objects('refunds').map(RefundInfo.fromJson).toList(),
       messages: j.objects('messages').map(MessageInfo.fromJson).toList(),
       events: j.objects('events').map(TimelineEvent.fromJson).toList(),
+      checkinOpensAt: j.dateTimeOrNull('checkin_opens_at'),
+      checkinClosesAt: j.dateTimeOrNull('checkin_closes_at'),
+      rescheduleCount: j.integer('reschedule_count', 0),
+      canReschedule: j.boolean('can_reschedule'),
+      originalStartAt: j.dateTimeOrNull('original_start_at'),
+      myRating: j.intOrNull('my_rating'),
+      myReviewComment: j.strOrNull('my_review_comment'),
+      bookedForOther: j.boolean('booked_for_other'),
+      driverPhone: j.strOrNull('driver_phone'),
+      chargeAmount: Money(j.integer('charge_amount_paise', 0)),
+      chargeKwh: j['charge_kwh'] == null ? null : j.number('charge_kwh'),
+      deliveredKwh: j['delivered_kwh'] == null ? null : j.number('delivered_kwh'),
     );
   }
+
+  /// Prepaid walk-in: the charging bill paid with the booking fee, its
+  /// units, and the units the station reported at the end (unused units
+  /// are refunded automatically).
+  final Money chargeAmount;
+  final double? chargeKwh;
+  final double? deliveredKwh;
+
+  /// Charging is paid in the app, before the station starts it.
+  bool get prepaid => chargeAmount.paise > 0;
+
+  /// What the customer pays: booking fee plus any charging bill.
+  Money get total => fee + chargeAmount;
+
+  /// Reschedule: how often it was moved, whether it can move now (server
+  /// rule: once, before the cancellation cut-off) and its first start time.
+  final int rescheduleCount;
+  final bool canReschedule;
+  final DateTime? originalStartAt;
+
+  /// The customer's own station rating for this booking (1-5), if given.
+  final int? myRating;
+  final String? myReviewComment;
+
+  /// Someone else is charging: [customerName] is then the driver's name.
+  final bool bookedForOther;
+  final String? driverPhone;
+
+  /// Arrival window as the server computes it (falls back to the policy for
+  /// older responses).
+  final DateTime? checkinOpensAt;
+  final DateTime? checkinClosesAt;
 
   final String id;
   final String reference;
@@ -1002,6 +1128,9 @@ class CustomerBooking {
   final String? customerName;
   final String stationName;
   final String stationAddress;
+
+  /// Short location for compact cards, e.g. "Hafeezpet, Hyderabad".
+  final String stationArea;
   final double latitude;
   final double longitude;
   final String? stationPhone;
@@ -1052,8 +1181,8 @@ class CustomerBooking {
   bool isUpcomingAt(DateTime now) => endAt.isAfter(now) && (status == BookingStatus.confirmed || status == BookingStatus.paymentPending);
 
   /// Check-in opens [start − early]; the point is held until [start + grace].
-  DateTime get arrivalOpensAt => startAt.subtract(Duration(minutes: policy.earlyCheckinMinutes));
-  DateTime get arrivalClosesAt => startAt.add(Duration(minutes: policy.arrivalGraceMinutes));
+  DateTime get arrivalOpensAt => checkinOpensAt ?? startAt.subtract(Duration(minutes: policy.earlyCheckinMinutes));
+  DateTime get arrivalClosesAt => checkinClosesAt ?? startAt.add(Duration(minutes: policy.arrivalGraceMinutes));
 
   /// When the customer is asked to be at the station.
   DateTime get reportBy => startAt.subtract(Duration(minutes: policy.reportBeforeMinutes));
@@ -1118,7 +1247,8 @@ class OrderInfo {
 
 @immutable
 class CustomerProfile {
-  const CustomerProfile({required this.id, this.fullName, this.phone, this.email, this.receiptEmail, this.prefs = const {}, this.locale});
+  const CustomerProfile(
+      {required this.id, this.fullName, this.phone, this.email, this.receiptEmail, this.prefs = const {}, this.locale, this.whatsappOptIn = false, this.emailVerified = false});
   factory CustomerProfile.fromJson(Object? json) {
     final j = Json.of(json);
     final prefs = j['notification_prefs'];
@@ -1130,6 +1260,8 @@ class CustomerProfile {
       receiptEmail: j.strOrNull('receipt_email'),
       prefs: prefs is Map ? prefs.map((k, v) => MapEntry(k.toString(), v == true)) : const {},
       locale: j.strOrNull('locale'),
+      whatsappOptIn: j['whatsapp_opt_in'] == true,
+      emailVerified: j['email_verified_at'] != null,
     );
   }
   final String id;
@@ -1139,6 +1271,14 @@ class CustomerProfile {
   final String? receiptEmail;
   final Map<String, bool> prefs;
   final String? locale;
+
+  /// Agreed to WhatsApp messages: sign-in codes and booking updates go by
+  /// WhatsApp first, SMS second. Otherwise SMS only.
+  final bool whatsappOptIn;
+
+  /// The contact email was confirmed with a code. Booking emails go only to a
+  /// verified address.
+  final bool emailVerified;
 
   String? get contactEmail => receiptEmail ?? email;
   bool pref(String key) => prefs[key] ?? true;
@@ -1180,4 +1320,328 @@ String maskEmail(String? email) {
   final name = email.substring(0, at);
   final shown = name.length <= 2 ? name.substring(0, 1) : name.substring(0, 2);
   return '$shown•••${email.substring(at)}';
+}
+
+/// A check-in QR issued by the server. Only the latest one works: asking
+/// for a new one revokes the previous code. The payload holds an opaque
+/// random token, nothing about the customer or payment.
+@immutable
+class BookingQr {
+  const BookingQr({required this.bookingId, required this.payload, required this.expiresAt, this.issuedAt});
+
+  factory BookingQr.fromJson(String bookingId, Object? json) {
+    final j = Json.of(json);
+    return BookingQr(
+      bookingId: bookingId,
+      payload: j.str('qr_payload'),
+      expiresAt: j.dateTime('expires_at'),
+      issuedAt: j.dateTimeOrNull('issued_at'),
+    );
+  }
+
+  final String bookingId;
+  final String payload;
+  final DateTime expiresAt;
+  final DateTime? issuedAt;
+
+  bool expiredAt(DateTime now) => !now.isBefore(expiresAt);
+
+  Map<String, dynamic> toJson() => {
+        'qr_payload': payload,
+        'expires_at': expiresAt.toUtc().toIso8601String(),
+        'issued_at': issuedAt?.toUtc().toIso8601String(),
+      };
+}
+
+/// Ratings shown on the station page.
+@immutable
+class StationReviews {
+  const StationReviews({this.average, this.count = 0, this.stars = const {}, this.recent = const []});
+  factory StationReviews.fromJson(Object? json) {
+    final j = Json.of(json);
+    final stars = j.objectOrNull('stars');
+    return StationReviews(
+      average: j['average'] == null ? null : j.number('average'),
+      count: j.integer('count', 0),
+      stars: {for (var i = 1; i <= 5; i++) i: stars?.integer('$i', 0) ?? 0},
+      recent: j.objects('recent').map(StationReview.fromJson).toList(),
+    );
+  }
+  final double? average;
+  final int count;
+  final Map<int, int> stars;
+  final List<StationReview> recent;
+}
+
+@immutable
+class StationReview {
+  const StationReview({required this.rating, required this.name, required this.createdAt, this.comment});
+  factory StationReview.fromJson(Json j) =>
+      StationReview(rating: j.integer('rating', 0), name: j.strOrNull('name') ?? '', comment: j.strOrNull('comment'), createdAt: j.dateTime('created_at'));
+  final int rating;
+  final String name;
+  final String? comment;
+  final DateTime createdAt;
+}
+
+/// How the customer says how much charge they need in the station popup.
+enum ChargeGoal { percent, units, amount }
+
+/// The charging cost estimated when the slot was chosen (paid at the
+/// station, not to ChargeKaro), kept on the device to show after payment.
+@immutable
+class ChargeCostEstimate {
+  const ChargeCostEstimate({required this.low, required this.high, required this.units});
+
+  factory ChargeCostEstimate.fromJson(Map<String, dynamic> j) =>
+      ChargeCostEstimate(low: Money((j['low'] as num).toInt()), high: Money((j['high'] as num).toInt()), units: (j['units'] as num).toDouble());
+
+  final Money low;
+  final Money high;
+
+  /// Units (kWh at the charger) the estimate is for.
+  final double units;
+
+  Map<String, dynamic> toJson() => {'low': low.paise, 'high': high.paise, 'units': units};
+}
+
+/// The customer's car, for charge estimates. Kept on the device.
+@immutable
+class VehicleProfile {
+  const VehicleProfile({
+    required this.batteryKwh,
+    this.fromPercent = 20,
+    this.toPercent = 80,
+    this.rangeKm,
+    this.modelId,
+    this.name,
+    this.acKw,
+    this.dcKw,
+    this.dcAvgKw,
+    this.connector,
+    this.goal = ChargeGoal.percent,
+    this.units,
+    this.amountRupees,
+  });
+
+  /// The customer's car picked from ChargeKaro's list.
+  factory VehicleProfile.ofModel(EvModel m, {int fromPercent = 20, int toPercent = 80, double? rangeKm}) => VehicleProfile(
+        batteryKwh: m.batteryKwh,
+        fromPercent: fromPercent,
+        toPercent: toPercent,
+        rangeKm: rangeKm,
+        modelId: m.id,
+        name: m.name,
+        acKw: m.acKw,
+        dcKw: m.dcKw,
+        dcAvgKw: m.dcAvgKw,
+        connector: m.connector,
+      );
+
+  factory VehicleProfile.fromJson(Map<String, dynamic> j) => VehicleProfile(
+        batteryKwh: (j['kwh'] as num).toDouble(),
+        fromPercent: (j['from'] as num?)?.toInt() ?? 20,
+        toPercent: (j['to'] as num?)?.toInt() ?? 80,
+        rangeKm: (j['range_km'] as num?)?.toDouble(),
+        modelId: j['model_id'] as String?,
+        name: j['name'] as String?,
+        acKw: (j['ac_kw'] as num?)?.toDouble(),
+        dcKw: (j['dc_kw'] as num?)?.toDouble(),
+        dcAvgKw: (j['dc_avg_kw'] as num?)?.toDouble(),
+        connector: j['connector'] as String?,
+        goal: ChargeGoal.values.where((g) => g.name == j['goal']).firstOrNull ?? ChargeGoal.percent,
+        units: (j['units'] as num?)?.toDouble(),
+        amountRupees: (j['amount'] as num?)?.toInt(),
+      );
+  final double batteryKwh;
+  final int fromPercent;
+  final int toPercent;
+
+  /// Distance on a full battery, as the driver knows it. Null until set.
+  final double? rangeKm;
+
+  /// The car in ChargeKaro's list, or null for a car entered by hand.
+  final String? modelId;
+
+  /// "Tata Nexon.ev 45 kWh", or the name typed for a car not in the list.
+  final String? name;
+
+  /// Fastest AC charging the car takes. Null: not known.
+  final double? acKw;
+
+  /// Peak DC power; null when the car can't fast charge (for a listed
+  /// car) or it isn't known (for a car entered by hand).
+  final double? dcKw;
+
+  /// Average DC power over a 20 -> 80% fast charge. Null: not known.
+  final double? dcAvgKw;
+  final String? connector;
+
+  /// How the customer last said how much charge they need: a battery %,
+  /// a number of units ([units], kWh at the charger) or an amount
+  /// ([amountRupees]).
+  final ChargeGoal goal;
+  final double? units;
+  final int? amountRupees;
+
+  Map<String, dynamic> toJson() => {
+        'kwh': batteryKwh,
+        'from': fromPercent,
+        'to': toPercent,
+        'range_km': ?rangeKm,
+        'model_id': ?modelId,
+        'name': ?name,
+        'ac_kw': ?acKw,
+        'dc_kw': ?dcKw,
+        'dc_avg_kw': ?dcAvgKw,
+        'connector': ?connector,
+        if (goal != ChargeGoal.percent) 'goal': goal.name,
+        'units': ?units,
+        'amount': ?amountRupees,
+      };
+
+  /// A listed car without DC power charges on AC only.
+  bool get acOnly => modelId != null && dcKw == null;
+
+  /// Charging speeds come from typical values, not the car's own.
+  bool get approximate => acKw == null || (!acOnly && dcAvgKw == null && dcKw == null);
+
+  /// [rangeKm], or a rough guess from the battery size: small packs are
+  /// two- and three-wheelers (about 30 km per kWh), bigger ones cars (about 6.5).
+  double get fullRangeKm => rangeKm ?? (batteryKwh < 10 ? batteryKwh * 30 : batteryKwh * 6.5);
+
+  VehicleProfile copyWith({
+    double? batteryKwh,
+    int? fromPercent,
+    int? toPercent,
+    double? rangeKm,
+    ChargeGoal? goal,
+    double? units,
+    int? amountRupees,
+  }) =>
+      VehicleProfile(
+        batteryKwh: batteryKwh ?? this.batteryKwh,
+        fromPercent: fromPercent ?? this.fromPercent,
+        toPercent: toPercent ?? this.toPercent,
+        rangeKm: rangeKm ?? this.rangeKm,
+        modelId: modelId,
+        name: name,
+        acKw: acKw,
+        dcKw: dcKw,
+        dcAvgKw: dcAvgKw,
+        connector: connector,
+        goal: goal ?? this.goal,
+        units: units ?? this.units,
+        amountRupees: amountRupees ?? this.amountRupees,
+      );
+
+  double get neededKwh => batteryKwh * (toPercent - fromPercent).clamp(0, 100) / 100;
+}
+
+/// Rough charge estimate: energy needed, time at the charger's power (with
+/// a 15% loss/taper allowance, never above the slot's length), and cost at
+/// the station's published price range.
+@immutable
+class ChargeEstimate {
+  const ChargeEstimate({required this.energyKwh, required this.fullMinutes, required this.powerKw, this.slotKwh, this.lowCost, this.highCost, this.lowPrice});
+
+  static const efficiency = 0.85;
+
+  factory ChargeEstimate.of(VehicleProfile v, {required double powerKw, int? slotMinutes, List<Money> prices = const []}) {
+    final energy = v.neededKwh;
+    final effective = powerKw * efficiency;
+    final minutes = effective <= 0 ? 0 : (energy / effective * 60).ceil();
+    final slotKwh = slotMinutes == null ? null : effective * slotMinutes / 60;
+    final billed = slotKwh == null ? energy : (slotKwh < energy ? slotKwh : energy);
+    Money? cost(Money p) => Money((p.paise * billed).round());
+    final sorted = [...prices]..sort((a, b) => a.paise.compareTo(b.paise));
+    return ChargeEstimate(
+      energyKwh: energy,
+      fullMinutes: minutes,
+      powerKw: powerKw,
+      slotKwh: slotKwh,
+      lowCost: sorted.isEmpty ? null : cost(sorted.first),
+      highCost: sorted.isEmpty ? null : cost(sorted.last),
+      lowPrice: sorted.isEmpty ? null : sorted.first,
+    );
+  }
+
+  final double energyKwh;
+  final int fullMinutes;
+  final double powerKw;
+
+  /// Energy the chosen slot length can deliver, if a length is chosen.
+  final double? slotKwh;
+  final Money? lowCost;
+  final Money? highCost;
+  final Money? lowPrice;
+
+  bool get slotTooShort => slotKwh != null && slotKwh! + 0.05 < energyKwh;
+}
+
+/// A wait for a free time at a full station.
+@immutable
+class WaitlistEntry {
+  const WaitlistEntry({
+    required this.id,
+    required this.stationId,
+    required this.stationName,
+    required this.windowStart,
+    required this.windowEnd,
+    required this.minutes,
+    this.notifiedAt,
+    this.notifiedStart,
+  });
+  factory WaitlistEntry.fromJson(Json j) => WaitlistEntry(
+        id: j.str('id'),
+        stationId: j.str('station_id'),
+        stationName: j.strOrNull('station_name') ?? '',
+        windowStart: j.dateTime('window_start'),
+        windowEnd: j.dateTime('window_end'),
+        minutes: j.integer('minutes', 30),
+        notifiedAt: j.dateTimeOrNull('notified_at'),
+        notifiedStart: j.dateTimeOrNull('notified_start'),
+      );
+  final String id;
+  final String stationId;
+  final String stationName;
+  final DateTime windowStart;
+  final DateTime windowEnd;
+  final int minutes;
+
+  /// Set when a booking was cancelled and a time in the window became free.
+  final DateTime? notifiedAt;
+  final DateTime? notifiedStart;
+}
+
+
+/// A station pin on the Map tab (public fields only).
+@immutable
+class MapStation {
+  const MapStation({required this.id, required this.name, required this.latitude, required this.longitude, this.city, this.address, this.isDemo = false, this.open = true});
+
+  factory MapStation.fromJson(Object? json) {
+    final j = Json.of(json);
+    return MapStation(
+      id: j.str('id'),
+      name: j.strOrNull('name') ?? '',
+      latitude: j.number('latitude', 0),
+      longitude: j.number('longitude', 0),
+      city: j.strOrNull('city'),
+      address: j.strOrNull('address_line1'),
+      isDemo: j['is_demo'] == true,
+      open: j.strOrNull('status') != 'temporarily_closed',
+    );
+  }
+
+  final String id;
+  final String name;
+  final double latitude;
+  final double longitude;
+  final String? city;
+  final String? address;
+  final bool isDemo;
+  final bool open;
+
+  String get subtitle => [if (address != null && address!.isNotEmpty) address!, if (city != null && city!.isNotEmpty) city!].join(', ');
 }

@@ -1,0 +1,29 @@
+[
+  {
+    "id": "1f8ee9a0-7244-4999-9092-073cfb3cbe8e",
+    "name": "Fixture Garage",
+    "address": "1 Service Road, Hyderabad",
+    "latitude": -25.105456,
+    "open_now": true,
+    "opens_at": "08:00",
+    "services": [
+      "battery_issue",
+      "out_of_charge",
+      "tyre_puncture"
+    ],
+    "available": true,
+    "closes_at": "23:59",
+    "is_online": true,
+    "longitude": -120.654321,
+    "avg_rating": null,
+    "distance_km": 2,
+    "rating_count": 0,
+    "business_name": "Fixture Garage Co",
+    "vehicle_types": [
+      "four_wheeler",
+      "two_wheeler"
+    ],
+    "supports_vehicle": true,
+    "supports_breakdown": true
+  }
+]

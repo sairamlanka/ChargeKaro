@@ -13,6 +13,8 @@ import 'package:retailer_app/state/search.dart';
 import 'package:retailer_app/ui/explore/area_search_screen.dart';
 import 'package:retailer_app/ui/explore/explore_screen.dart';
 import 'package:retailer_app/ui/explore/route_search_screen.dart';
+import 'package:retailer_app/ui/explore/trip_planner_screen.dart';
+import 'package:retailer_app/ui/station/connector_pick_screen.dart';
 import 'package:retailer_app/ui/station/slots_screen.dart';
 
 import 'support.dart';
@@ -78,9 +80,27 @@ void main() {
   GoRouter router() => GoRouter(routes: [
         GoRoute(path: '/', builder: (_, _) => const ExploreScreen()),
         GoRoute(path: '/route-search', builder: (_, _) => const RouteSearchScreen()),
+        GoRoute(path: '/trip-plan', builder: (_, _) => const TripPlannerScreen()),
         GoRoute(path: '/pick-location', builder: (_, _) => const AreaSearchScreen()),
-        GoRoute(path: '/station/:id', builder: (_, s) => SlotsScreen(stationId: s.pathParameters['id']!)),
+        GoRoute(path: '/station/:id', builder: (_, s) => SlotsScreen(stationId: s.pathParameters['id']!, initialConnector: s.uri.queryParameters['connector'])),
+        GoRoute(
+          path: '/station/:id/connectors',
+          builder: (_, s) => ConnectorPickScreen(stationId: s.pathParameters['id']!, walkIn: s.uri.queryParameters['mode'] == 'walkin'),
+        ),
       ]);
+
+  /// The results start below the search card: scroll to the list header.
+  Future<void> scrollToResults(WidgetTester t) async {
+    await t.scrollUntilVisible(find.byKey(const ValueKey('view-on-map')), 200, scrollable: find.byType(Scrollable).first);
+    await t.drag(find.byType(Scrollable).first, const Offset(0, -200));
+    await settle(t);
+  }
+
+  /// The app opens on Near Me; Along My Route is one tap away.
+  Future<void> openRoute(WidgetTester t) async {
+    await t.tap(find.text('Route').first);
+    await settle(t);
+  }
 
   Future<void> saveTrip({double? corridorKm}) => store.saveSearch(SavedSearch(
         label: 'Vijayawada',
@@ -106,8 +126,9 @@ void main() {
       await t.pumpWidget(harness(store: store, router: router(), overrides: [retailRepositoryProvider.overrideWithValue(repo)]));
       await settle(t);
 
-      expect(find.text('Along My Route'), findsOneWidget);
+      expect(find.text('Route'), findsOneWidget);
       expect(find.text('Near Me'), findsOneWidget);
+      await openRoute(t);
       await t.tap(find.text('Where are you going?'));
       await settle(t);
       expect(find.text('Plan your trip'), findsOneWidget);
@@ -124,7 +145,7 @@ void main() {
       final near = verify(() => repo.searchAreas('Vijayawada', near: captureAny(named: 'near'))).captured.single as TripPlace;
       expect(near.label, 'Gachibowli');
       await t.tap(find.text('Vijayawada').last);
-      await settle(t);
+      await skipConnector(t);
 
       // Back on Explore with the route's stations; the corridor is the
       // server's default until the customer picks one.
@@ -132,20 +153,27 @@ void main() {
       expect((ends[0] as TripPlace).label, 'Gachibowli');
       expect((ends[1] as TripPlace).label, 'Vijayawada');
       verify(() => repo.searchAlongRoute(_plan, null)).called(1);
-      expect(find.text('Along My Route'), findsWidgets);
-      expect(find.text('Gachibowli to Vijayawada'), findsWidgets);
-      expect(find.textContaining('275 km, about 4 h 50 min'), findsOneWidget);
-      expect(find.textContaining('Within 5 km of the route'), findsOneWidget);
+      expect(find.text('Route'), findsWidgets);
+      // The search card shows the trip: From, To, distance and time.
+      expect(find.text('Gachibowli'), findsWidgets);
+      expect(find.text('Vijayawada'), findsWidgets);
+      expect(find.text('275 km'), findsOneWidget);
+      expect(find.text('4 h 50 min'), findsOneWidget);
+      expect(find.text('5 km'), findsOneWidget);
+      await scrollToResults(t);
       expect(find.text('Banjara EV Hub'), findsOneWidget);
       expect(find.text('42 km'), findsOneWidget);
       expect(find.text('from start'), findsOneWidget);
-      expect(find.text('1.2 km off route'), findsOneWidget);
+      // One distance per card (how far into the trip); the detour is a chip.
+      expect(find.text('1.2 km off route'), findsNothing);
       expect(find.text('Detour about 2.4 km'), findsOneWidget);
       // One route only: no route choice.
       expect(find.text('Choose a route'), findsNothing);
 
       // A wider distance re-uses the route instead of planning it again.
-      await tapVisible(t, find.text('10 km'));
+      await tapVisible(t, find.byKey(const ValueKey('radius-pill')));
+      await settle(t);
+      await t.tap(find.text('10 km').last);
       await settle(t);
       verify(() => repo.searchAlongRoute(_plan, 10)).called(1);
       verifyNever(() => repo.planRoutes(any(), any()));
@@ -164,7 +192,9 @@ void main() {
       await saveTrip();
       await t.pumpWidget(harness(store: store, router: router(), overrides: [retailRepositoryProvider.overrideWithValue(repo)]));
       await settle(t);
+      await openRoute(t);
       expect(find.text('Choose a route'), findsOneWidget);
+      await scrollToResults(t);
       expect(find.text('Banjara EV Hub'), findsOneWidget);
 
       await tapVisible(t, find.textContaining('Route 2'));
@@ -174,7 +204,8 @@ void main() {
       expect(find.text('Miryalaguda Fast Charge'), findsOneWidget);
       expect(find.text('Banjara EV Hub'), findsNothing);
       expect(find.textContaining('301 km'), findsWidgets);
-      expect(find.text('On route'), findsOneWidget);
+      // On the road: no chip (the card stays simple), no detour text.
+      expect(find.text('On route'), findsNothing);
     });
 
     testWidgets('a station on the trip shows its detour and directions on to the destination', (t) async {
@@ -186,9 +217,18 @@ void main() {
       when(() => repo.station('st1', lat: any(named: 'lat'), lng: any(named: 'lng'))).thenAnswer((_) async => StationDetail.fromJson(stationJson()));
       when(() => repo.slots('st1', any())).thenAnswer((_) async => SlotGrid.fromJson(gridJson(DateTime.now().toUtc().add(const Duration(hours: 1)), ['available'])));
       await saveTrip();
+      // Advance on: station, connector, then its times (station page).
+      await store.setAdvanceBooking(true);
       await t.pumpWidget(harness(store: store, router: router(), overrides: [retailRepositoryProvider.overrideWithValue(repo)]));
       await settle(t);
+      await openRoute(t);
+      await scrollToResults(t);
       await t.tap(find.text('Banjara EV Hub'));
+      await settle(t);
+      expect(find.byKey(const ValueKey('station-tabs')), findsOneWidget);
+      await t.ensureVisible(find.byKey(const ValueKey('connector-ccs2')));
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('connector-ccs2')));
       await settle(t);
 
       final trip = find.text('On your trip', skipOffstage: false);
@@ -217,6 +257,7 @@ void main() {
       when(() => repo.planRoutes(any(), any())).thenThrow(const AppFailure(FailureKind.notFound, 'no_route', 'No route'));
       await t.pumpWidget(harness(store: store, router: router(), overrides: [retailRepositoryProvider.overrideWithValue(repo)]));
       await settle(t);
+      await openRoute(t);
       await t.tap(find.text('Where are you going?'));
       await settle(t);
       await t.enterText(find.widgetWithText(TextField, 'From'), 'Gachibowli');
@@ -226,13 +267,13 @@ void main() {
       await t.enterText(find.widgetWithText(TextField, 'To'), 'Vijayawada');
       await settle(t, const Duration(milliseconds: 100), 8);
       await t.tap(find.text('Vijayawada').last);
-      await settle(t);
+      await skipConnector(t);
       expect(find.text('No driving route found'), findsOneWidget);
       expect(find.text('Change route'), findsOneWidget);
       verifyNever(() => repo.searchAlongRoute(any(), any()));
     });
 
-    testWidgets('the last trip is restored on launch', (t) async {
+    testWidgets('the app opens on Near Me; the last trip waits on the Route tab', (t) async {
       usePhone(t);
       final repo = mockRepo();
       when(() => repo.planRoutes(any(), any())).thenAnswer((_) async => [_plan]);
@@ -240,8 +281,38 @@ void main() {
       await saveTrip(corridorKm: 2);
       await t.pumpWidget(harness(store: store, router: router(), overrides: [retailRepositoryProvider.overrideWithValue(repo)]));
       await settle(t);
-      expect(find.text('Gachibowli to Vijayawada'), findsWidgets);
+      expect(find.text('Find Nearby Stations'), findsOneWidget);
+      verifyNever(() => repo.planRoutes(any(), any()));
+      await openRoute(t);
+      expect(find.text('Vijayawada'), findsWidgets);
       verify(() => repo.searchAlongRoute(_plan, 2)).called(1);
+    });
+
+    testWidgets('charging stops are planned from the battery and range', (t) async {
+      usePhone(t);
+      final repo = mockRepo();
+      when(() => repo.planRoutes(any(), any())).thenAnswer((_) async => [_plan]);
+      when(() => repo.searchAlongRoute(any(), any())).thenAnswer((_) async => _along());
+      await saveTrip();
+      await store.setVehicle(const VehicleProfile(batteryKwh: 40, rangeKm: 300));
+      await t.pumpWidget(harness(store: store, router: router(), overrides: [retailRepositoryProvider.overrideWithValue(repo)]));
+      await settle(t);
+      await openRoute(t);
+      // A small link after the station list.
+      await t.scrollUntilVisible(find.text('Plan charging stops'), 200, scrollable: find.byType(Scrollable).first);
+      await tapVisible(t, find.text('Plan charging stops'));
+      await settle(t);
+      expect(find.text('Charging stops'), findsOneWidget);
+      // 275 km from 80% with 300 km range: one stop at the only station, and
+      // still short of the destination.
+      expect(find.textContaining('Stop 1 · at 42 km'), findsOneWidget);
+      expect(find.textContaining('No station within reach after about 251 km'), findsOneWidget);
+      // A longer range makes it.
+      await t.enterText(find.widgetWithText(TextField, 'Range on a full battery (km)'), '350');
+      await settle(t);
+      expect(find.textContaining('No station within reach'), findsNothing);
+      expect(find.textContaining('Stops: 1'), findsOneWidget);
+      expect(store.vehicle()!.rangeKm, 350);
     });
 
     test('best stops: free points first, then on the route, then the smallest detour', () {
@@ -256,7 +327,7 @@ void main() {
           _onRoute(id: 'early-detour', off: 3.5, along: 10),
         ],
       });
-      final s = SearchState(trip: const Trip(from: _gachibowli, to: _gachibowli), result: AsyncValue.data(r));
+      final s = SearchState(mode: SearchMode.route, trip: const Trip(from: _gachibowli, to: _gachibowli), result: AsyncValue.data(r));
       expect(s.visible(DateTime.now()).map((x) => x.id), ['late-on-route', 'small-detour', 'early-detour', 'full']);
       expect(s.copyWith(sort: SortOrder.nearest).visible(DateTime.now()).map((x) => x.id), ['full', 'early-detour', 'small-detour', 'late-on-route']);
     });
@@ -279,7 +350,7 @@ void main() {
         {..._onRoute(id: 'closes-soon', along: 300), 'open': {'open_now': true}, 'hours': [window(now)]},
       ],
     });
-    final s = SearchState(trip: Trip(from: _gachibowli, to: _gachibowli, routes: [plan]), result: AsyncValue.data(r));
+    final s = SearchState(mode: SearchMode.route, trip: Trip(from: _gachibowli, to: _gachibowli, routes: [plan]), result: AsyncValue.data(r));
     final opens = r.stations.first;
     expect(s.arrival(opens, now)!.difference(now).inMinutes, 300);
     expect(s.visible(now).map((x) => x.id), ['opens-later']);
@@ -302,29 +373,69 @@ void main() {
         locationServiceProvider.overrideWithValue(FakeLocation(LocationFound(17.45, 78.39, accuracyMeters: 20, timestamp: DateTime.now()))),
       ]));
       await settle(t);
+      await openRoute(t);
       expect(find.text('Banjara EV Hub'), findsOneWidget);
 
       // Near Me: only nearby stations, no route.
       await t.tap(find.text('Near Me'));
       await settle(t);
       verify(() => repo.searchStations(17.45, 78.39, 5)).called(1);
-      expect(find.text('Near you'), findsOneWidget);
+      expect(find.text('Your location'), findsWidgets);
       expect(find.text('Madhapur Charge Point'), findsOneWidget);
       expect(find.text('Banjara EV Hub'), findsNothing);
       expect(find.text('Where are you going?'), findsNothing);
-      // Straight-line distance and the driving distance by road.
-      expect(find.textContaining('800 m'), findsWidgets);
-      expect(find.textContaining('1.4 km drive'), findsOneWidget);
-      expect(find.text('Update my location'), findsOneWidget);
+      // One distance only: by road with the time (what Directions shows),
+      // not the straight line as well.
+      expect(find.text('1.4 km'), findsOneWidget);
+      expect(find.text('6 min'), findsOneWidget);
+      expect(find.textContaining('800 m'), findsNothing);
+      expect(find.text('Update Location'), findsOneWidget);
 
       // Back to the route: the same trip, searched again without planning
       // the route again, and no nearby stations left over.
-      await t.tap(find.text('Along My Route').first);
+      await t.tap(find.text('Route').first);
       await settle(t);
       expect(find.text('Banjara EV Hub'), findsOneWidget);
       expect(find.text('Madhapur Charge Point'), findsNothing);
       verify(() => repo.planRoutes(any(), any())).called(1);
       verify(() => repo.searchAlongRoute(_plan, null)).called(2);
+    });
+
+    testWidgets('asks which connector the car uses, filters by it and remembers it', (t) async {
+      usePhone(t);
+      final repo = mockRepo();
+      when(() => repo.searchStations(any(), any(), any())).thenAnswer((_) async => SearchResult.fromJson({
+            'in_service_area': true,
+            'radius_km': 5,
+            'stations': [
+              {...stationJson(id: 'near1'), 'name': 'Madhapur Charge Point', 'distance_km': 0.8},
+              {...stationJson(id: 'near2'), 'name': 'Kondapur AC Point', 'distance_km': 1.5, 'connector_types': ['type2_ac']},
+            ],
+          }));
+      when(() => repo.drivingDistances(any(), any(), any())).thenAnswer((_) async => const <String, DrivingDistance>{});
+      await store.saveSearch(const SavedSearch(label: '', latitude: 17.45, longitude: 78.39, radiusKm: 5, fromDevice: true));
+      await t.pumpWidget(harness(store: store, router: router(), overrides: [
+        retailRepositoryProvider.overrideWithValue(repo),
+        locationServiceProvider.overrideWithValue(FakeLocation(LocationFound(17.45, 78.39, accuracyMeters: 20, timestamp: DateTime.now()))),
+      ]));
+      await settle(t);
+      await t.tap(find.text('Find Nearby Stations'));
+      await settle(t);
+
+      // Only connectors bookable somewhere are offered, with car hints.
+      expect(find.text('Which connector does your car use?'), findsOneWidget);
+      expect(find.text('CHAdeMO'), findsNothing);
+      expect(find.textContaining('Nexon EV'), findsOneWidget);
+      // One tap: picked, sheet closed, stations loaded.
+      await t.tap(find.text('CCS2'));
+      await settle(t);
+      expect(find.text('Madhapur Charge Point'), findsOneWidget);
+      expect(find.text('Kondapur AC Point'), findsNothing);
+      expect(store.myConnector(), 'ccs2');
+
+      // The connector has its own pill (not counted under Filters).
+      expect(find.descendant(of: find.byKey(const ValueKey('connector-pill')), matching: find.text('CCS2')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const ValueKey('filters-pill')), matching: find.text('1')), findsNothing);
     });
 
     testWidgets('without location, a place can be chosen by hand', (t) async {
@@ -348,9 +459,9 @@ void main() {
       await t.enterText(find.byType(TextField), 'Madhapur');
       await settle(t, const Duration(milliseconds: 100), 8);
       await t.tap(find.widgetWithText(ListTile, 'Madhapur'));
-      await settle(t);
+      await skipConnector(t);
       verify(() => repo.searchStations(17.448, 78.391, null)).called(1);
-      expect(find.text('Near Madhapur'), findsOneWidget);
+      expect(find.text('Madhapur'), findsWidgets);
       expect(find.text('Near Me'), findsWidgets);
       expect(find.text('Madhapur Charge Point'), findsOneWidget);
     });
@@ -366,7 +477,9 @@ void main() {
       await settle(t);
       await t.tap(find.text('Near Me'));
       await settle(t);
-      await tapVisible(t, find.text('10 km').last);
+      await tapVisible(t, find.byKey(const ValueKey('radius-pill')));
+      await settle(t);
+      await t.tap(find.text('10 km').last);
       await settle(t);
       verify(() => repo.searchStations(17.45, 78.39, 10)).called(1);
     });

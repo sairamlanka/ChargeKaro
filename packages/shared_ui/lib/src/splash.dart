@@ -3,11 +3,23 @@ import 'package:flutter/material.dart';
 /// How long the logo stays on screen when an app opens.
 const splashDuration = Duration(seconds: 3);
 
+/// The shared loading logo (customer app).
+const defaultLogoAsset = 'assets/chargekaro_logo.jpg';
+
+/// The Business app's own loading logo.
+const businessLogoAsset = 'assets/chargekaro_business_logo.jpg';
+
+/// The Admin app's own loading logo.
+const adminLogoAsset = 'assets/chargekaro_admin_logo.jpg';
+
 /// Full-screen ChargeKaro logo on white, shown while an app starts.
 ///
 /// Works without a [MaterialApp] above it so it can be the very first frame.
 class LogoSplash extends StatelessWidget {
-  const LogoSplash({super.key});
+  const LogoSplash({super.key, this.logo = defaultLogoAsset});
+
+  /// Asset path of the logo inside the shared_ui package.
+  final String logo;
 
   @override
   Widget build(BuildContext context) => Directionality(
@@ -20,7 +32,7 @@ class LogoSplash extends StatelessWidget {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 520),
                 child: Image.asset(
-                  'assets/chargekaro_logo.jpg',
+                  logo,
                   package: 'shared_ui',
                   semanticLabel: 'ChargeKaro. Find, book, charge.',
                   fit: BoxFit.contain,
@@ -37,7 +49,7 @@ class LogoSplash extends StatelessWidget {
 /// runs behind the logo, so the wait is never longer than the slower of the two.
 /// If [load] fails, shows the error with a retry button instead of hanging.
 class SplashGate extends StatefulWidget {
-  const SplashGate({super.key, required this.load, this.minDuration = splashDuration, this.shown});
+  const SplashGate({super.key, required this.load, this.minDuration = splashDuration, this.shown, this.logo = defaultLogoAsset});
 
   final Future<Widget> Function() load;
   final Duration minDuration;
@@ -46,6 +58,9 @@ class SplashGate extends StatefulWidget {
   /// then. Defaults to the first rasterized frame (widget tests never report
   /// one, so they pass their own).
   final Future<void>? shown;
+
+  /// Which logo the splash shows; see [LogoSplash.logo].
+  final String logo;
 
   @override
   State<SplashGate> createState() => _SplashGateState();
@@ -89,7 +104,7 @@ class _SplashGateState extends State<SplashGate> {
         textDirection: TextDirection.ltr,
         child: AnimatedSwitcher(
           duration: const Duration(milliseconds: 300),
-          child: _app ?? (_error != null ? _StartupFailed(error: _error!, onRetry: _retry) : const LogoSplash()),
+          child: _app ?? (_error != null ? _StartupFailed(error: _error!, onRetry: _retry) : LogoSplash(logo: widget.logo)),
         ),
       );
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_data/shared_data.dart';
 import 'package:shared_models/shared_models.dart';
 
 import '../../l10n/l10n.dart';
@@ -21,13 +22,19 @@ Future<void> showFilterSheet(BuildContext context, WidgetRef ref) => showModalBo
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => _FilterSheet(initial: ref.read(searchProvider).filters, onApply: ref.read(searchProvider.notifier).setFilters),
+      builder: (_) => _FilterSheet(
+        initial: ref.read(searchProvider).filters,
+        onApply: ref.read(searchProvider.notifier).setFilters,
+        // Connectors bookable somewhere, from the list staff keep.
+        connectors: ref.read(connectorTypesProvider).value?.where((e) => e.inUse).map((e) => e.type).toList(),
+      ),
     );
 
 class _FilterSheet extends StatefulWidget {
-  const _FilterSheet({required this.initial, required this.onApply});
+  const _FilterSheet({required this.initial, required this.onApply, this.connectors});
   final SearchFilters initial;
   final ValueChanged<SearchFilters> onApply;
+  final List<ConnectorType>? connectors;
 
   @override
   State<_FilterSheet> createState() => _FilterSheetState();
@@ -36,7 +43,11 @@ class _FilterSheet extends StatefulWidget {
 class _FilterSheetState extends State<_FilterSheet> {
   late SearchFilters f = widget.initial;
 
-  static const _connectors = [
+  late final List<ConnectorType> _connectors = widget.connectors == null || widget.connectors!.isEmpty
+      ? _builtInConnectors
+      : {...widget.connectors!, ...widget.initial.connectors}.toList();
+
+  static const _builtInConnectors = [
     ConnectorType.ccs2,
     ConnectorType.type2Ac,
     ConnectorType.chademo,
@@ -46,7 +57,19 @@ class _FilterSheetState extends State<_FilterSheet> {
     ConnectorType.type6Lev,
     ConnectorType.threePinSocket,
   ];
-  static const _amenities = [Amenity.restroom, Amenity.cafe, Amenity.coveredParking, Amenity.wheelchairAccessible, Amenity.wifi, Amenity.cctv];
+  // Highway essentials first: toilets, food, a place to wait, open all night.
+  static const _amenities = [
+    Amenity.restroom,
+    Amenity.restaurant,
+    Amenity.cafe,
+    Amenity.waitingLounge,
+    Amenity.open24x7,
+    Amenity.drinkingWater,
+    Amenity.coveredParking,
+    Amenity.wheelchairAccessible,
+    Amenity.wifi,
+    Amenity.cctv,
+  ];
   static const _vehicles = [VehicleCategory.twoWheeler, VehicleCategory.threeWheeler, VehicleCategory.fourWheeler];
 
   @override

@@ -1,5 +1,6 @@
 import 'package:admin_panel/export/csv.dart';
 import 'package:admin_panel/pages/finance_page.dart';
+import 'package:admin_panel/pages/finance_ledger.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,7 +8,24 @@ import 'package:mocktail/mocktail.dart';
 import 'package:shared_data/shared_data.dart';
 import 'package:shared_models/shared_models.dart';
 
+import 'finance_ledger_fixtures.dart';
+
 class _Repo extends Mock implements FinanceRepository {}
+
+/// Answers the fin_* calls with fixtures and records what was asked.
+final _calls = <String>[];
+FinanceLedgerApi _ledger() => FinanceLedgerApi((fn, params) async {
+      _calls.add(fn);
+      return switch (fn) {
+        'fin_overview' => overviewFixture,
+        'fin_stream_orders' => streamOrdersFixture,
+        'fin_order_trail' => trailFixture,
+        'fin_profit_and_loss' => profitAndLossFixture,
+        'fin_settings_get' => settingsFixture,
+        'fin_find_orders' => const [],
+        _ => null,
+      };
+    });
 
 final _summary = FinancialSummary.fromJson({
   'gross_booking_fee_collections_paise': 3600,
@@ -127,6 +145,7 @@ void main() {
     await tester.pumpWidget(ProviderScope(
       overrides: [
         financeRepositoryProvider.overrideWithValue(repo),
+        financeLedgerApiProvider.overrideWithValue(_ledger()),
         platformAccessProvider.overrideWith((_) async => PlatformAccess(isStaff: true, role: PlatformRole.admin, permissions: permissions)),
       ],
       child: const MaterialApp(home: Scaffold(body: FinancePage())),
@@ -134,11 +153,92 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('overview shows revenue, expenses, profit and top stations', (tester) async {
+  testWidgets('overview shows every stream from the ledger, a chart and a table', (tester) async {
     await pump(tester, {PlatformPermission.financeRead});
     for (final tab in FinancePage.tabs) {
-      expect(find.widgetWithText(Tab, tab), findsOneWidget);
+      expect(find.byKey(ValueKey('finance-tab-${tab.$1}')), findsOneWidget, reason: tab.$2);
     }
+    for (final code in ['booking_fee', 'prepaid_charging', 'food_order', 'roadside', 'partner_pro', 'data_api']) {
+      expect(find.byKey(ValueKey('fin-stream-$code')), findsOneWidget, reason: code);
+    }
+    expect(find.text('Revenue by stream'), findsOneWidget);
+    expect(find.text('₹562.22'), findsWidgets, reason: 'our revenue across streams');
+    expect(find.byKey(const Key('finance-city')), findsOneWidget);
+    await tester.scrollUntilVisible(find.byKey(const Key('fin-streams-table')), 300, scrollable: find.byType(Scrollable).first);
+    expect(find.byKey(const Key('fin-streams-table')), findsOneWidget);
+  });
+
+  testWidgets('tapping a stream card opens Streams on that stream with its orders', (tester) async {
+    await pump(tester, {PlatformPermission.financeRead});
+    await tester.tap(find.byKey(const ValueKey('fin-stream-food_order')));
+    await tester.pumpAndSettle();
+    final chip = tester.widget<ChoiceChip>(find.byKey(const ValueKey('fin-chip-food_order')));
+    expect(chip.selected, isTrue);
+    expect(find.text('FO-7A9E66'), findsOneWidget);
+    expect(find.text('Annapurna Tiffin'), findsWidgets);
+    expect(find.text('Top partners'), findsOneWidget);
+  });
+
+  testWidgets('old Restaurants link opens the food stream', (tester) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        financeRepositoryProvider.overrideWithValue(repo),
+        financeLedgerApiProvider.overrideWithValue(_ledger()),
+        platformAccessProvider.overrideWith((_) async => PlatformAccess(isStaff: true, role: PlatformRole.admin, permissions: {PlatformPermission.financeRead})),
+      ],
+      child: const MaterialApp(home: Scaffold(body: FinancePage(initialTab: 'restaurants'))),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(find.byKey(const ValueKey('fin-chip-food_order'))).selected, isTrue);
+  });
+
+  testWidgets('order money trail lists lines and balanced entries', (tester) async {
+    tester.view.physicalSize = const Size(1400, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        financeLedgerApiProvider.overrideWithValue(_ledger()),
+        platformAccessProvider.overrideWith((_) async => PlatformAccess(isStaff: true, role: PlatformRole.admin, permissions: {PlatformPermission.financeRead})),
+      ],
+      child: const MaterialApp(home: Scaffold(body: OrderTrailPage(id: '1124cca8-c9d7-4ba6-ad9e-ed631e59527e'))),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('FO-7A9E66'), findsWidgets);
+    expect(find.text('Order lines'), findsOneWidget);
+    expect(find.text('Money trail'), findsOneWidget);
+    expect(find.textContaining('Food order paid'), findsOneWidget);
+    expect(find.text('Razorpay clearing'), findsWidgets);
+    expect(find.byKey(const Key('trail-net')), findsOneWidget);
+  });
+
+  testWidgets('Settings › Revenue streams lists streams; managers can add one', (tester) async {
+    tester.view.physicalSize = const Size(1400, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        financeLedgerApiProvider.overrideWithValue(_ledger()),
+        platformAccessProvider.overrideWith((_) async => PlatformAccess(isStaff: true, role: PlatformRole.admin, permissions: {PlatformPermission.financeRead})),
+      ],
+      child: const MaterialApp(home: Scaffold(body: RevenueStreamsSettingsTab())),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Revenue streams'), findsOneWidget);
+    expect(find.text('Charging bookings'), findsWidgets);
+    expect(find.text('Food pre-order'), findsWidgets);
+    await tester.tap(find.byKey(const Key('fin-add-stream')));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+  });
+
+  testWidgets('bookings tab shows revenue, expenses, profit and top stations', (tester) async {
+    await pump(tester, {PlatformPermission.financeRead});
+    await tester.tap(find.byKey(const ValueKey('finance-tab-bookings')));
+    await tester.pumpAndSettle();
     expect(find.text('Revenue vs expenses'), findsOneWidget);
     expect(find.text('Top stations by revenue'), findsOneWidget);
     expect(find.text('MG Road Hub'), findsOneWidget);
@@ -148,7 +248,7 @@ void main() {
 
   testWidgets('booking revenue lists who paid at which station', (tester) async {
     await pump(tester, {PlatformPermission.financeRead});
-    await tester.tap(find.widgetWithText(Tab, 'Booking revenue'));
+    await tester.tap(find.byKey(const ValueKey('finance-tab-booking-list')));
     await tester.pumpAndSettle();
     expect(find.text('Revenue by station'), findsOneWidget);
     expect(find.text('CKAAAA1111'), findsOneWidget);
@@ -159,7 +259,7 @@ void main() {
 
   testWidgets('expenses: approvers can approve and manage categories; readers cannot', (tester) async {
     await pump(tester, {PlatformPermission.financeRead});
-    await tester.tap(find.widgetWithText(Tab, 'Expenses'));
+    await tester.tap(find.byKey(const ValueKey('finance-tab-expenses')));
     await tester.pumpAndSettle();
     expect(find.text('Supabase Pro plan'), findsOneWidget);
     expect(find.text('Record expense'), findsNothing);
@@ -169,7 +269,7 @@ void main() {
 
   testWidgets('expenses: writer can edit an expense awaiting approval', (tester) async {
     await pump(tester, {PlatformPermission.financeRead, PlatformPermission.financeExpensesWrite, PlatformPermission.financeExpensesApprove});
-    await tester.tap(find.widgetWithText(Tab, 'Expenses'));
+    await tester.tap(find.byKey(const ValueKey('finance-tab-expenses')));
     await tester.pumpAndSettle();
     expect(find.text('Record expense'), findsOneWidget);
     expect(find.text('Categories'), findsOneWidget);
@@ -184,12 +284,13 @@ void main() {
 
   testWidgets('reports show profit over time and the P&L table', (tester) async {
     await pump(tester, {PlatformPermission.financeRead});
-    await tester.tap(find.widgetWithText(Tab, 'Reports'));
+    await tester.tap(find.byKey(const ValueKey('finance-tab-reports')));
     await tester.pumpAndSettle();
     expect(find.text('Profit over time'), findsOneWidget);
     expect(find.text('Profit & loss CSV'), findsOneWidget);
     expect(find.text('1 of 3'), findsOneWidget, reason: 'one profitable day');
-    expect(find.text('Total'), findsOneWidget);
+    expect(find.byKey(const Key('fin-pl')), findsOneWidget);
+    expect(find.text('Profit and loss by stream'), findsOneWidget);
   });
 
   group('CSV export', () {

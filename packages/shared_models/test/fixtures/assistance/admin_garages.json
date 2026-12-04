@@ -1,0 +1,54 @@
+[
+  {
+    "id": "1f8ee9a0-7244-4999-9092-073cfb3cbe8e",
+    "city": "Hyderabad",
+    "name": "Fixture Garage",
+    "state": "Telangana",
+    "stats": {
+      "offers": 1,
+      "ignored": 0,
+      "accepted": 1,
+      "rejected": 0,
+      "completed": 1,
+      "active_jobs": 0,
+      "avg_accept_seconds": 0,
+      "garage_cancellations": 0
+    },
+    "status": "active",
+    "district": "Rangareddy",
+    "latitude": -25.105456,
+    "open_now": true,
+    "opens_at": "08:00",
+    "services": [
+      "battery_issue",
+      "out_of_charge",
+      "tyre_puncture"
+    ],
+    "sort_key": "20261105062201",
+    "closes_at": "23:59",
+    "is_online": true,
+    "longitude": -120.654321,
+    "avg_rating": 5,
+    "created_at": "2026-11-05T06:22:01.05777+00:00",
+    "business_id": "87873220-9a30-4a65-8fb2-6238b970d86e",
+    "description": "EV specialists",
+    "owner_email": "garageowner-b51d6228@test.local",
+    "postal_code": "500032",
+    "verified_at": "2026-11-05T06:22:01.090043+00:00",
+    "rating_count": 1,
+    "submitted_at": "2026-11-05T06:22:01.072549+00:00",
+    "address_line1": "1 Service Road",
+    "address_line2": null,
+    "business_name": "Fixture Garage Co",
+    "contact_phone": "+919810001001",
+    "status_reason": null,
+    "vehicle_types": [
+      "four_wheeler",
+      "two_wheeler"
+    ],
+    "auto_paused_at": null,
+    "document_count": 2,
+    "business_status": "active",
+    "max_active_jobs": 1
+  }
+]
