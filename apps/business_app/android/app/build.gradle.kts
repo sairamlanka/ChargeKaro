@@ -6,6 +6,12 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Firebase (push for roadside requests) needs google-services.json, which is
+// git-ignored. Without it the app builds and runs, just without push.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
     if (f.exists()) f.inputStream().use { load(it) }
@@ -21,6 +27,8 @@ android {
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        // Needed by flutter_local_notifications (ringing roadside requests).
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -60,6 +68,11 @@ android {
             // Without it, release builds fall back to debug signing and must
             // not be uploaded to Play.
             signingConfig = if (keystoreProps.isNotEmpty()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+            // Shrink and obfuscate release builds (R8). Also build with
+            // --obfuscate --split-debug-info=build/symbols so Dart code is obfuscated.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 }
@@ -72,4 +85,10 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Play Integrity (log-only device check, SecurityChannel.kt).
+    implementation("com.google.android.play:integrity:1.4.0")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }

@@ -45,12 +45,13 @@ Deno.test('wrong project, non-phone, stale or forged tokens are refused', async 
   assertEquals(await code(verifyFirebasePhoneToken('', project, keys)), 'firebase_token_missing');
 });
 
-function fakePort(existing: Record<string, string> = {}, caller = 'u-me') {
+function fakePort(existing: Record<string, string> = {}, caller = 'u-me', kind = 'customer') {
   const calls: string[] = [];
   const passwords: Record<string, string> = {};
   const port: AuthPort = {
     verify: () => Promise.resolve({ uid: 'fb', phone: '+919876543210' }),
     userIdForPhone: (p) => Promise.resolve(existing[p] ?? null),
+    accountKind: () => Promise.resolve(kind),
     createUser: (p, pw) => {
       calls.push(`create ${p}`);
       existing[p] = 'u-new';
@@ -91,4 +92,10 @@ Deno.test('changing to a number owned by someone else is refused', async () => {
   const free = fakePort();
   assertEquals(await handle({ action: 'change_phone', firebase_token: 't' }, free.port), { phone: '+919876543210' });
   assertEquals(free.calls, ['phone u-me +919876543210']);
+});
+
+Deno.test('an admin or business number gets no session and keeps its password', async () => {
+  const { port, calls } = fakePort({ '+919876543210': 'u-admin' }, 'u-me', 'platform');
+  assertEquals(await code(handle({ firebase_token: 't' }, port)), 'not_customer_account');
+  assertEquals(calls, []);
 });

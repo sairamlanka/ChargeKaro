@@ -39,6 +39,8 @@ class TeamRepository extends Repository {
     required BusinessMemberRole role,
     required Set<BusinessPermission> permissions,
     required List<String> stationIds,
+    List<String> garageIds = const [],
+    List<String> restaurantIds = const [],
     required String tempPassword,
   }) async {
     final r = await _invoke({
@@ -50,6 +52,8 @@ class TeamRepository extends Repository {
       'role': role.wire,
       'permissions': permissions.map((p) => p.wire).toList(),
       'station_ids': stationIds,
+      if (garageIds.isNotEmpty) 'garage_ids': garageIds,
+      if (restaurantIds.isNotEmpty) 'restaurant_ids': restaurantIds,
       'temp_password': tempPassword,
     });
     return (memberId: r['member_id'] as String?, loginCreated: r['login_created'] == true);

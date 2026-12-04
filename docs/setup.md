@@ -111,6 +111,6 @@ not for the Play Store).
 
 ```bash
 cd apps/business_app
-flutter build apk --release --dart-define-from-file=../../env/production.json
-flutter build appbundle --release --dart-define-from-file=../../env/production.json
+flutter build apk --release --obfuscate --split-debug-info=build/symbols --dart-define-from-file=../../env/production.json
+flutter build appbundle --release --obfuscate --split-debug-info=build/symbols --dart-define-from-file=../../env/production.json
 ```

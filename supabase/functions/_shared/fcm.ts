@@ -17,12 +17,12 @@ interface ServiceAccount {
 const b64url = (data: Uint8Array | string) =>
   btoa(typeof data === 'string' ? data : String.fromCharCode(...data)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 
-async function signJwt(sa: ServiceAccount): Promise<string> {
+async function signJwt(sa: ServiceAccount, scope = 'https://www.googleapis.com/auth/firebase.messaging'): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
   const claims = b64url(JSON.stringify({
     iss: sa.client_email,
-    scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    scope,
     aud: 'https://oauth2.googleapis.com/token',
     iat: now,
     exp: now + 3600,
@@ -32,6 +32,18 @@ async function signJwt(sa: ServiceAccount): Promise<string> {
   const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
   const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(`${header}.${claims}`)));
   return `${header}.${claims}.${b64url(sig)}`;
+}
+
+/** A Google OAuth access token for a service account and scope (Play Integrity etc.). */
+export async function googleAccessToken(serviceAccountJson: string, scope: string, fetchImpl: typeof fetch = fetch): Promise<string> {
+  const sa = JSON.parse(serviceAccountJson) as ServiceAccount;
+  const res = await fetchImpl('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: await signJwt(sa, scope) }),
+  });
+  if (!res.ok) throw new Error(`Google auth failed: ${res.status}`);
+  return (await res.json()).access_token as string;
 }
 
 export class FcmSender implements PushSender {
@@ -59,15 +71,7 @@ export class FcmSender implements PushSender {
     const res = await this.fetchImpl(`https://fcm.googleapis.com/v1/projects/${this.sa.project_id}/messages:send`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${await this.accessToken()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: {
-          token,
-          notification: { title: message.title, body: message.body },
-          data: message.data,
-          android: { priority: 'high', notification: { channel_id: 'chargekaro_default' } },
-          apns: { payload: { aps: { sound: 'default' } } },
-        },
-      }),
+      body: JSON.stringify({ message: fcmMessage(token, message) }),
     });
     if (res.ok) return 'sent' as const;
     const err = await res.json().catch(() => ({}));
@@ -75,6 +79,35 @@ export class FcmSender implements PushSender {
     if (res.status === 404 || code === 'UNREGISTERED' || code === 'INVALID_ARGUMENT') return 'invalid_token' as const;
     return 'retry' as const;
   }
+}
+
+/** Roadside offers ring like a phone call; their withdrawal stops the ring. */
+export const CALL_STYLE_TYPES = new Set(['assistance.new_offer', 'assistance.offer_withdrawn']);
+
+/**
+ * Builds the FCM v1 message. Call-style types go out data-only, so the
+ * Business app's background handler runs even when the app is closed and
+ * shows a full-screen, ringing notification (Android). The title and body
+ * travel in data for that handler. Everything else is a normal notification.
+ */
+export function fcmMessage(token: string, message: { title: string; body: string; data: Record<string, string> }) {
+  if (CALL_STYLE_TYPES.has(message.data.type ?? '')) {
+    const expires = Date.parse(message.data.expires_at ?? '');
+    const ttl = Number.isFinite(expires) ? Math.max(1, Math.min(300, Math.ceil((expires - Date.now()) / 1000))) : 120;
+    return {
+      token,
+      data: { ...message.data, title: message.title, body: message.body },
+      android: { priority: 'high', ttl: `${ttl}s` },
+      apns: { headers: { 'apns-priority': '10' }, payload: { aps: { alert: { title: message.title, body: message.body }, sound: 'default' } } },
+    };
+  }
+  return {
+    token,
+    notification: { title: message.title, body: message.body },
+    data: message.data,
+    android: { priority: 'high', notification: { channel_id: 'chargekaro_default' } },
+    apns: { payload: { aps: { sound: 'default' } } },
+  };
 }
 
 interface ClaimedNotification {

@@ -70,4 +70,20 @@ void main() {
     expect((image.image as AssetImage).keyName, 'packages/shared_ui/assets/chargekaro_logo.jpg');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('business logo asset is bundled and passed through SplashGate', (tester) async {
+    await tester.pumpWidget(SplashGate(load: () async => _home, shown: Future.value(), logo: businessLogoAsset));
+    final image = tester.widget<Image>(find.byType(Image));
+    expect((image.image as AssetImage).keyName, 'packages/shared_ui/assets/chargekaro_business_logo.jpg');
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('admin logo asset is bundled', (tester) async {
+    await tester.pumpWidget(const LogoSplash(logo: adminLogoAsset));
+    final image = tester.widget<Image>(find.byType(Image));
+    expect((image.image as AssetImage).keyName, 'packages/shared_ui/assets/chargekaro_admin_logo.jpg');
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -474,7 +474,10 @@ class ForgotPasswordPage extends ConsumerStatefulWidget {
 
 class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
   final _email = TextEditingController();
+  bool _sending = false;
   bool _sent = false;
+  String? _error;
+  String? _emailError;
 
   @override
   void dispose() {
@@ -482,34 +485,78 @@ class _ForgotPasswordPageState extends ConsumerState<ForgotPasswordPage> {
     super.dispose();
   }
 
+  Future<void> _send() async {
+    // Ignore taps while a request is already on its way.
+    if (_sending) return;
+    final invalid = Validators.email(_email.text);
+    if (invalid != null) {
+      setState(() => _emailError = invalid);
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _sending = true;
+      _emailError = null;
+    });
+    try {
+      // The response is the same whether or not the account exists,
+      // so an error here means the email really could not be sent.
+      await ref.read(authRepositoryProvider).sendPasswordReset(_email.text);
+      if (mounted) setState(() => _sent = true);
+    } catch (e) {
+      if (mounted) setState(() => _error = AppFailure.from(e).message);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => _AuthScaffold(
-        title: 'Reset your password',
-        icon: Icons.lock_reset_rounded,
-        subtitle: _sent
-            ? 'If an account exists for ${_email.text.trim()}, a reset link is on its way. Open it on this phone.'
-            : 'Enter your account email and we will send a reset link.',
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    if (_error != null) {
+      return _AuthScaffold(
+        title: 'Could not send the link',
+        icon: Icons.error_outline_rounded,
+        subtitle: 'We could not send a reset link to ${_email.text.trim()}. $_error',
         children: [
-          if (!_sent) ...[
-            TextField(controller: _email, decoration: const InputDecoration(labelText: 'Email', prefixIcon: Icon(Icons.alternate_email_rounded)), keyboardType: TextInputType.emailAddress),
-            const SizedBox(height: 16),
-            GradientButton(
-              label: 'Send reset link',
-              icon: Icons.send_rounded,
-              onPressed: () async {
-                if (Validators.email(_email.text) != null) return;
-                // The response is the same whether or not the account exists.
-                await ref.read(authRepositoryProvider).sendPasswordReset(_email.text).catchError((_) {});
-                if (mounted) setState(() => _sent = true);
-              },
-            ),
-          ] else ...[
-            const Center(child: SuccessCheck(size: 88)),
-            const SizedBox(height: 20),
-            OutlinedButton(onPressed: () => context.go('/login'), child: const Text('Back to sign in')),
-          ],
+          Center(child: Icon(Icons.cancel_rounded, size: 88, color: scheme.error)),
+          const SizedBox(height: 20),
+          GradientButton(label: 'Try again', icon: Icons.refresh_rounded, onPressed: () => setState(() => _error = null)),
+          const SizedBox(height: 8),
+          OutlinedButton(onPressed: () => context.go('/login'), child: const Text('Back to sign in')),
         ],
       );
+    }
+    return _AuthScaffold(
+      title: 'Reset your password',
+      icon: Icons.lock_reset_rounded,
+      subtitle: _sent
+          ? 'If an account exists for ${_email.text.trim()}, a reset link is on its way. Open it on this phone.'
+          : 'Enter your account email and we will send a reset link.',
+      children: [
+        if (!_sent) ...[
+          TextField(
+            controller: _email,
+            enabled: !_sending,
+            decoration: InputDecoration(labelText: 'Email', prefixIcon: const Icon(Icons.alternate_email_rounded), errorText: _emailError),
+            keyboardType: TextInputType.emailAddress,
+            onSubmitted: (_) => _send(),
+          ),
+          const SizedBox(height: 16),
+          GradientButton(
+            label: _sending ? 'Sending...' : 'Send reset link',
+            icon: Icons.send_rounded,
+            busy: _sending,
+            onPressed: _send,
+          ),
+        ] else ...[
+          const Center(child: SuccessCheck(size: 88)),
+          const SizedBox(height: 20),
+          OutlinedButton(onPressed: () => context.go('/login'), child: const Text('Back to sign in')),
+        ],
+      ],
+    );
+  }
 }
 
 class ResetPasswordPage extends ConsumerStatefulWidget {

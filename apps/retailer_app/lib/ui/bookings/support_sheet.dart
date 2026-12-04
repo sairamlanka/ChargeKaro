@@ -37,6 +37,16 @@ Future<void> showBookingSupport(BuildContext context, CustomerBooking b) {
               const SizedBox(height: 4),
               Text('${b.stationName} · ${b.reference}', style: t.textTheme.bodySmall),
               const SizedBox(height: 12),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const CircleAvatar(child: Icon(Icons.add_comment_rounded)),
+                title: Text(l(K.ticketRaiseBooking)),
+                subtitle: Text(l(K.ticketRaiseHint)),
+                onTap: () {
+                  close();
+                  context.push('/support/new?booking=${b.id}');
+                },
+              ),
               if (b.stationPhone != null)
                 ListTile(
                   contentPadding: EdgeInsets.zero,

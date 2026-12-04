@@ -6,6 +6,15 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_data/shared_data.dart';
 
+import 'ring_alert.dart';
+
+/// Runs in its own isolate when a data-only push arrives while the app is
+/// in the background or closed: roadside offers ring like a phone call.
+@pragma('vm:entry-point')
+Future<void> firebaseBackgroundMessage(RemoteMessage message) async {
+  await RingAlert.handlePush(message.data);
+}
+
 /// Firebase Cloud Messaging. Off unless the build sets FCM_ENABLED=true and
 /// ships google-services.json / GoogleService-Info.plist (both git-ignored).
 /// Notifications are always stored in the database too, so the in-app list
@@ -15,10 +24,19 @@ abstract final class Push {
   static bool _ready = false;
   static StreamSubscription<String>? _refresh;
 
+  /// Data of every push received while the app is open, so screens can
+  /// refresh at once instead of waiting for their next poll.
+  static final messages = StreamController<Map<String, dynamic>>.broadcast();
+
   static Future<void> initialize() async {
     if (!enabled || kIsWeb) return;
     try {
       await Firebase.initializeApp();
+      FirebaseMessaging.onBackgroundMessage(firebaseBackgroundMessage);
+      FirebaseMessaging.onMessage.listen((m) => messages.add(m.data));
+      FirebaseMessaging.onMessageOpenedApp.listen((m) => RingAlert.tapped.value = m.data['route']?.toString());
+      final initial = await FirebaseMessaging.instance.getInitialMessage();
+      if (initial != null) RingAlert.tapped.value = initial.data['route']?.toString();
       _ready = true;
     } catch (e) {
       debugPrint('Push disabled: Firebase is not configured ($e)');

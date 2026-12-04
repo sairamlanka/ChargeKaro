@@ -173,12 +173,11 @@ describe('payment outcomes', () => {
 });
 
 describe('refunds', () => {
-  test('policy: customer cancellation keeps the fee; business cancellation refunds it', async () => {
+  test('policy: customers cannot cancel a paid booking; business cancellation refunds it', async () => {
     const station = await approvedStation();
     const a = await pendingBookingWithOrder(station);
     await capture(a.gatewayOrderId, payId());
-    const cancelled = await rpc(a.customer.id, 'cancel_booking', [a.booking.id, 'changed plans']);
-    assert.equal(cancelled.payment_status, 'paid');
+    await rejectsWith(rpc(a.customer.id, 'cancel_booking', [a.booking.id, 'changed plans']), { status: 409, code: 'customer_cancel_disabled' });
     assert.equal((await sql(`select 1 from public.refunds where booking_id = $1`, [a.booking.id])).length, 0);
 
     const b = await pendingBookingWithOrder(station);

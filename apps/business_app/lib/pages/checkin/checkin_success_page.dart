@@ -65,6 +65,7 @@ class _CheckinSuccessPageState extends ConsumerState<CheckinSuccessPage> {
           CustomerDetailsCard(booking: _b),
           const SizedBox(height: 12),
           BookingSummaryCard(booking: _b),
+          if (_b.prepaid) ...[const SizedBox(height: 12), PrepaidBanner(booking: _b)],
           const SizedBox(height: 20),
           if (_b.status == BookingStatus.arrived)
             GradientButton(label: 'Start charging', icon: Icons.bolt_rounded, busy: _busy, onPressed: _startCharging),

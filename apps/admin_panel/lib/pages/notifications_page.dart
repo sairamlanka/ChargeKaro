@@ -56,6 +56,8 @@ class NotificationsPage extends ConsumerWidget {
                         context.go('/applications/${n.applicationId}');
                       } else if (n.type == 'location.requested') {
                         context.go('/locations');
+                      } else if (n.type.startsWith('support.') && n.data['ticket_id'] is String) {
+                        context.go('/support/${n.data['ticket_id']}');
                       }
                     },
                   );

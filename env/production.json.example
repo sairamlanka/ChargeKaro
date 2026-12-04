@@ -4,5 +4,8 @@
   "APP_ENV": "production",
   "AUTH_REDIRECT_URL": "in.chargekaro.business://auth-callback",
   "MAPS_ENABLED": "false",
-  "FCM_ENABLED": "false"
+  "FCM_ENABLED": "false",
+  "OTP_PROVIDER": "",
+  "OTP_CHANNELS": "email",
+  "TOMTOM_MAP_KEY": "<TomTom API key: map tiles with India official borders>"
 }

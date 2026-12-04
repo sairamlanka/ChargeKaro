@@ -12,6 +12,7 @@ import '../booking/phone_verification.dart';
 import '../common/fallback.dart';
 import '../common/widgets.dart';
 import '../station/estimate.dart';
+import 'verify_email_screen.dart';
 
 class ProfileScreen extends ConsumerWidget {
   const ProfileScreen({super.key});
@@ -45,6 +46,19 @@ class ProfileScreen extends ConsumerWidget {
           trailing: const Icon(Icons.edit_outlined),
           onTap: () => editVehicle(context, ref),
         ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.bolt_rounded),
+          title: Text(l(K.myConnector)),
+          subtitle: Text(ref.watch(myConnectorProvider)?.label ?? l(K.connectorNotSet)),
+          trailing: ref.watch(myConnectorProvider) == null
+              ? null
+              : IconButton(
+                  tooltip: l(K.clearFilters),
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => ref.read(myConnectorProvider.notifier).set(null),
+                ),
+        ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           secondary: const Icon(Icons.notifications_active_outlined),
@@ -54,6 +68,29 @@ class ProfileScreen extends ConsumerWidget {
           onChanged: (v) => ref.read(remindersEnabledProvider.notifier).set(v),
         ),
         const AppearanceSettings(),
+        ListTile(
+          key: const ValueKey('profile-food-orders'),
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.lunch_dining_rounded),
+          title: Text(l(K.foodOrdersTitle)),
+          subtitle: Text(l(K.foodOrdersHint)),
+          onTap: () => context.push('/food-orders'),
+        ),
+        ListTile(
+          key: const ValueKey('profile-payments'),
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.receipt_long_rounded),
+          title: Text(l(K.phTitle)),
+          subtitle: Text(l(K.phHint)),
+          onTap: () => context.push('/profile/payments'),
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.support_agent_rounded),
+          title: Text(l(K.ticketsTitle)),
+          subtitle: Text(l(K.ticketRaise)),
+          onTap: () => context.push('/support'),
+        ),
         ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.help_outline_rounded),
@@ -149,7 +186,13 @@ class ProfileScreen extends ConsumerWidget {
                           contentPadding: EdgeInsets.zero,
                           leading: const Icon(Icons.phone_iphone_rounded),
                           title: Text(l(K.mobileNumber)),
-                          subtitle: Text(maskPhone(repo.sessionPhone ?? p?.phone)),
+                          subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(maskPhone(repo.sessionPhone ?? p?.phone)),
+                            // Email sign-in keeps the mobile without a code.
+                            if (repo.emailSignIn && (repo.sessionPhone ?? p?.phone) != null && !repo.sessionPhoneVerified)
+                              StatusChip(l(K.phoneNotVerified), tone: StatusTone.neutral, icon: Icons.info_outline_rounded,
+                                  key: const ValueKey('phone-unverified')),
+                          ]),
                           trailing: const Icon(Icons.edit_outlined),
                           onTap: () => context.push('/profile/phone'),
                         ),
@@ -157,7 +200,10 @@ class ProfileScreen extends ConsumerWidget {
                           contentPadding: EdgeInsets.zero,
                           leading: const Icon(Icons.alternate_email_rounded),
                           title: Text(l(K.receiptEmail)),
-                          subtitle: Text(p?.contactEmail ?? l(K.notSet)),
+                          subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(p?.contactEmail ?? l(K.notSet)),
+                            if (p != null) EmailVerificationChip(profile: p, onAdd: () => _editEmail(context, ref, p)),
+                          ]),
                           trailing: const Icon(Icons.edit_outlined),
                           onTap: () => _editEmail(context, ref, p),
                         ),
@@ -170,6 +216,7 @@ class ProfileScreen extends ConsumerWidget {
                     child: SectionCard(
                       title: l(K.notificationsTitle),
                       child: Column(children: [
+                        if (repo.whatsappAvailable) _WhatsAppSwitch(profile: p),
                         _PrefSwitch(profile: p, prefKey: 'reminders', title: l(K.prefReminders), subtitle: l(K.prefRemindersHint)),
                         _PrefSwitch(profile: p, prefKey: 'email_receipts', title: l(K.prefEmailReceipts), subtitle: l(K.prefEmailReceiptsHint)),
                         Padding(
@@ -195,7 +242,7 @@ class ProfileScreen extends ConsumerWidget {
                             final ok = await confirm(context, title: l(K.signOutQ), message: l(K.signOutBody), confirmLabel: l(K.signOut));
                             if (!ok) return;
                             await repo.signOut().catchError((_) {});
-                            await ref.read(localStoreProvider).clearBookingQrs();
+                            await ref.read(localStoreProvider).clearOnSignOut();
                             ref.read(bookingFlowProvider.notifier).clear();
                             ref.invalidate(myBookingsProvider);
                           },
@@ -264,6 +311,11 @@ class ProfileScreen extends ConsumerWidget {
           ? ref.read(retailRepositoryProvider).updateProfile(clearReceiptEmail: true)
           : ref.read(retailRepositoryProvider).updateProfile(receiptEmail: v),
     );
+    // A new address: ask once to verify it.
+    if (v.trim().isNotEmpty && context.mounted) {
+      final fresh = await ref.read(profileProvider.future).catchError((_) => null);
+      if (fresh != null && context.mounted) await askToVerifyEmail(context, ref, fresh);
+    }
   }
 }
 
@@ -316,6 +368,39 @@ Future<String?> _textDialog(
   return r;
 }
 
+/// WhatsApp first (on) or SMS only (off) for sign-in codes and booking updates.
+class _WhatsAppSwitch extends ConsumerStatefulWidget {
+  const _WhatsAppSwitch({required this.profile});
+  final CustomerProfile? profile;
+
+  @override
+  ConsumerState<_WhatsAppSwitch> createState() => _WhatsAppSwitchState();
+}
+
+class _WhatsAppSwitchState extends ConsumerState<_WhatsAppSwitch> {
+  bool? _pending;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l;
+    return SwitchListTile(
+      key: const ValueKey('whatsapp-switch'),
+      contentPadding: EdgeInsets.zero,
+      secondary: const Icon(Icons.chat_rounded),
+      title: Text(l(K.prefWhatsApp)),
+      subtitle: Text(l(K.prefWhatsAppHint)),
+      value: _pending ?? widget.profile?.whatsappOptIn ?? false,
+      onChanged: widget.profile == null
+          ? null
+          : (v) async {
+              setState(() => _pending = v);
+              await _save(context, ref, () => ref.read(retailRepositoryProvider).setWhatsAppOptIn(v));
+              if (mounted) setState(() => _pending = null);
+            },
+    );
+  }
+}
+
 class _PrefSwitch extends ConsumerStatefulWidget {
   const _PrefSwitch({required this.profile, required this.prefKey, required this.title, required this.subtitle});
   final CustomerProfile? profile;
@@ -360,6 +445,7 @@ class _ChangePhoneScreenState extends ConsumerState<ChangePhoneScreen> {
   final _form = GlobalKey<FormState>();
   final _phone = TextEditingController();
   String? _target;
+  bool _saving = false;
 
   @override
   void dispose() {
@@ -373,7 +459,7 @@ class _ChangePhoneScreenState extends ConsumerState<ChangePhoneScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(l(K.changeNumber))),
       body: PageBody(children: [
-        Text(l(K.changeNumberBody)),
+        Text(ref.read(retailRepositoryProvider).emailSignIn ? l(K.changeNumberUnverifiedBody) : l(K.changeNumberBody)),
         const SizedBox(height: 16),
         if (_target == null)
           Form(
@@ -382,16 +468,34 @@ class _ChangePhoneScreenState extends ConsumerState<ChangePhoneScreen> {
               MobileField(controller: _phone, autofocus: true),
               const SizedBox(height: 16),
               GradientButton(
-                label: l(K.sendCode),
-                icon: Icons.sms_outlined,
-                onPressed: () {
+                label: ref.read(retailRepositoryProvider).emailSignIn ? l(K.save) : l(K.sendCode),
+                icon: ref.read(retailRepositoryProvider).emailSignIn ? Icons.save_outlined : Icons.sms_outlined,
+                busy: _saving,
+                onPressed: () async {
                   if (!_form.currentState!.validate()) return;
+                  final repo = ref.read(retailRepositoryProvider);
                   final n = normalizeMobile(_phone.text);
-                  if (n == ref.read(retailRepositoryProvider).sessionPhone) {
+                  if (n == repo.sessionPhone) {
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l(K.sameNumber))));
                     return;
                   }
-                  setState(() => _target = n);
+                  if (!repo.emailSignIn) {
+                    setState(() => _target = n);
+                    return;
+                  }
+                  // Email sign-in: no code to the phone yet; the number is saved unverified.
+                  final messenger = ScaffoldMessenger.of(context);
+                  setState(() => _saving = true);
+                  try {
+                    await repo.setUnverifiedPhone(n!);
+                    ref.invalidate(profileProvider);
+                    messenger.showSnackBar(SnackBar(content: Text(l(K.numberChanged))));
+                    if (context.mounted) context.pop();
+                  } catch (e) {
+                    messenger.showSnackBar(SnackBar(content: Text(localizedFailureMessage(l, failureOf(e)))));
+                  } finally {
+                    if (mounted) setState(() => _saving = false);
+                  }
                 },
               ),
             ]),
@@ -467,6 +571,8 @@ class _DeleteAccountScreenState extends ConsumerState<DeleteAccountScreen> {
           actions: [
             FallbackAction(l(K.signOut), () async {
               await ref.read(retailRepositoryProvider).signOut().catchError((_) {});
+              await ref.read(localStoreProvider).clearOnSignOut();
+              ref.read(bookingFlowProvider.notifier).clear();
               if (context.mounted) context.go('/');
             }, icon: Icons.logout_rounded, primary: true),
           ],

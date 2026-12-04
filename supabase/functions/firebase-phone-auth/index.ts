@@ -19,6 +19,7 @@ function port(req: Request): AuthPort {
   return {
     verify: (token) => verifyFirebasePhoneToken(token, projectId),
     userIdForPhone: (phone) => db.rpc<string | null>('auth_user_id_for_phone', { p_phone: phone }),
+    accountKind: (userId) => db.rpc<string>('account_kind_of', { p_user: userId }),
     async createUser(phone, password) {
       const { data, error } = await admin.auth.admin.createUser({ phone, password, phone_confirm: true });
       if (error || !data.user) throw fail('create_user', error ?? { message: 'no user' });

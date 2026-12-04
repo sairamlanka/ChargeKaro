@@ -114,8 +114,18 @@ export async function createStaff(role, overrides = {}) {
   return user;
 }
 
-let phoneCounter = 1000;
-export const nextPhone = () => `+9198${String(10000000 + phoneCounter++).slice(-8)}`;
+// Phone numbers are unique per account (profiles_phone_unique), and every test
+// file runs in its own process, so numbers are random rather than counted.
+const usedPhones = new Set();
+export const nextPhone = () => {
+  for (;;) {
+    const p = `+9198${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
+    if (!usedPhones.has(p)) {
+      usedPhones.add(p);
+      return p;
+    }
+  }
+};
 
 /** Creates a business through the real RPC as its owner. */
 export async function createBusiness(owner, name = 'Test Charging') {

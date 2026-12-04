@@ -9,41 +9,95 @@ import '../shell.dart';
 import '../widgets/finance_chart.dart';
 import '../widgets/range_picker.dart';
 import 'finance_expenses_tab.dart';
+import 'finance_ledger.dart';
 import 'finance_reports_tab.dart';
 import 'finance_revenue_tab.dart';
+import 'payouts_page.dart';
 
 final _paymentsProvider = FutureProvider.autoDispose<List<PaymentRecord>>((ref) => ref.watch(financeRepositoryProvider).payments());
 final _refundsProvider = FutureProvider.autoDispose<List<RefundRecord>>((ref) => ref.watch(financeRepositoryProvider).refunds());
 
-/// Booking-fee finance. Figures are derived from the immutable ledger by
-/// get_financial_summary() and friends; definitions are in docs/finance.md.
-class FinancePage extends ConsumerWidget {
-  const FinancePage({super.key});
+/// Finance for every revenue stream. The Overview and Streams tabs read the
+/// double-entry journal (fin_* functions); the booking-fee tabs still read
+/// get_financial_summary() and friends (docs/finance.md).
+class FinancePage extends ConsumerStatefulWidget {
+  const FinancePage({super.key, this.initialTab});
 
-  static const tabs = ['Overview', 'Booking revenue', 'Expenses', 'Reports', 'Payments', 'Refunds'];
+  /// A tab key from [tabs], e.g. 'payouts'. 'restaurants' and 'garages'
+  /// open Streams on the food or roadside stream.
+  final String? initialTab;
+
+  /// Key and label of each tab, in order.
+  static const tabs = [
+    ('overview', 'Overview'),
+    ('streams', 'Streams'),
+    ('bookings', 'Booking fees'),
+    ('booking-list', 'Booking list'),
+    ('payouts', 'Payouts'),
+    ('expenses', 'Expenses'),
+    ('reports', 'Reports'),
+    ('payments', 'Payments'),
+    ('refunds', 'Refunds'),
+  ];
+
+  /// Old tab keys that now open a stream.
+  static const streamTabs = {'restaurants': 'food_order', 'garages': 'roadside'};
+
+  static int indexOf(String key) => tabs.indexWhere((t) => t.$1 == key);
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<FinancePage> createState() => _FinancePageState();
+}
+
+class _FinancePageState extends ConsumerState<FinancePage> {
+  @override
+  void initState() {
+    super.initState();
+    final stream = FinancePage.streamTabs[widget.initialTab];
+    if (stream != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.read(selectedStreamProvider.notifier).set(stream);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final key = FinancePage.streamTabs.containsKey(widget.initialTab) ? 'streams' : widget.initialTab;
+    final start = FinancePage.tabs.indexWhere((t) => t.$1 == key);
     return RequiresPermission(
       PlatformPermission.financeRead,
       child: DefaultTabController(
-        length: tabs.length,
+        length: FinancePage.tabs.length,
+        initialIndex: start < 0 ? 0 : start,
         child: PageFrame(
           title: 'Finance',
           scroll: false,
           actions: [RangePicker(value: ref.watch(financeRangeProvider), onChanged: ref.read(financeRangeProvider.notifier).set)],
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [for (final t in tabs) Tab(text: t)]),
+            TabBar(
+              isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              tabs: [for (final t in FinancePage.tabs) Tab(key: ValueKey('finance-tab-${t.$1}'), text: t.$2)],
+            ),
             const SizedBox(height: 16),
-            const Expanded(
-              child: TabBarView(children: [
-                FinanceOverviewTab(),
-                FinanceRevenueTab(),
-                FinanceExpensesTab(),
-                FinanceReportsTab(),
-                _Payments(),
-                _Refunds(),
-              ]),
+            Expanded(
+              child: Builder(
+                builder: (context) => TabBarView(children: [
+                  FinanceLedgerOverviewTab(onOpenStream: (code) {
+                    ref.read(selectedStreamProvider.notifier).set(code);
+                    DefaultTabController.of(context).animateTo(FinancePage.indexOf('streams'));
+                  }),
+                  const FinanceStreamsTab(),
+                  const FinanceOverviewTab(),
+                  const FinanceRevenueTab(),
+                  const EmbeddedPage(child: PayoutsPage()),
+                  const FinanceExpensesTab(),
+                  const FinanceReportsTab(),
+                  const _Payments(),
+                  const _Refunds(),
+                ]),
+              ),
             ),
           ]),
         ),
@@ -145,7 +199,7 @@ class FinanceOverviewTab extends ConsumerWidget {
                 caption: 'approved in this period',
                 icon: Icons.receipt_long_rounded,
                 accent: c.expenses,
-                onTap: () => DefaultTabController.of(context).animateTo(2),
+                onTap: () => DefaultTabController.of(context).animateTo(FinancePage.indexOf('expenses')),
               ),
               MetricTile(
                 label: 'Estimated profit',
@@ -192,7 +246,7 @@ class FinanceOverviewTab extends ConsumerWidget {
           );
           final top = SectionCard(
             title: 'Top stations by revenue',
-            trailing: TextButton(onPressed: () => DefaultTabController.of(context).animateTo(1), child: const Text('All bookings')),
+            trailing: TextButton(onPressed: () => DefaultTabController.of(context).animateTo(FinancePage.indexOf('booking-list')), child: const Text('All bookings')),
             child: AsyncView(
               value: stations,
               onRetry: () => ref.invalidate(revenueByStationProvider),

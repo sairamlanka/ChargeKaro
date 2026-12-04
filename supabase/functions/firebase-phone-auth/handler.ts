@@ -17,9 +17,25 @@ export interface Session {
   user_id: string;
 }
 
+/** 'platform' (admin staff), 'business' (business member) or 'customer' (neither). */
+export type AccountKind = 'platform' | 'business' | 'customer';
+
+/**
+ * The customer app signs in customers only (migration 20261117000200). An
+ * existing admin or business login is refused before any code or session,
+ * with the same answer whatever its role, so nothing about it is revealed.
+ */
+export async function requireCustomer(userId: string | null, accountKind: (id: string) => Promise<string>, what: 'email' | 'number'): Promise<void> {
+  if (!userId) return;
+  if ((await accountKind(userId)) === 'customer') return;
+  throw new HttpError(403, 'not_customer_account', what === 'email' ? 'No customer account found for this email.' : 'No customer account found for this number.');
+}
+
 export interface AuthPort {
   verify(token: string): Promise<FirebasePhone>;
   userIdForPhone(phone: string): Promise<string | null>;
+  /** account_kind_of: see AccountKind. */
+  accountKind(userId: string): Promise<string>;
   createUser(phone: string, password: string): Promise<string>;
   setPassword(userId: string, password: string): Promise<void>;
   signIn(phone: string, password: string): Promise<Session>;
@@ -41,6 +57,7 @@ export async function handle(body: Record<string, unknown>, port: AuthPort): Pro
   if (action === 'sign_in') {
     const password = randomPassword();
     let userId = await port.userIdForPhone(phone);
+    await requireCustomer(userId, port.accountKind, 'number');
     if (userId) {
       await port.setPassword(userId, password);
     } else {

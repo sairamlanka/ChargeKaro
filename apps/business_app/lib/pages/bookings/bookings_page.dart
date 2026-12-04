@@ -7,6 +7,9 @@ import 'package:shared_ui/shared_ui.dart';
 
 import '../../state.dart';
 import '../../widgets/station_switcher.dart';
+import '../restaurant/food_orders_page.dart';
+import '../restaurant/restaurant_state.dart';
+import '../restaurant/restaurants_page.dart';
 
 /// IST calendar day being viewed, as an offset from today.
 class _DayOffset extends Notifier<int> {
@@ -28,6 +31,15 @@ final _dayBookingsProvider = FutureProvider.autoDispose<List<Booking>>((ref) asy
   return ref.watch(bookingRepositoryProvider).forStation(station.id, from, from.add(const Duration(days: 1)));
 });
 
+/// Charging bookings, or (with a restaurant) its food orders.
+class _ShowFood extends Notifier<bool> {
+  @override
+  bool build() => false;
+  void set(bool v) => state = v;
+}
+
+final _showFoodProvider = NotifierProvider<_ShowFood, bool>(_ShowFood.new);
+
 final _liveProvider = StreamProvider.autoDispose.family<void, String>((ref, stationId) => ref.watch(bookingRepositoryProvider).stationChanges(stationId));
 
 class BookingsPage extends ConsumerWidget {
@@ -41,6 +53,12 @@ class BookingsPage extends ConsumerWidget {
     final live = station == null ? null : ref.watch(_liveProvider(station.id));
     final day = Fmt.toIst(DateTime.now()).add(Duration(days: offset));
     final t = Theme.of(context);
+    final staffOnly = ref.watch(currentAccessProvider)?.isStationStaff ?? false;
+    // A business with its own restaurant sees its food orders here too.
+    final hasFood = ref.watch(orderRestaurantsProvider).isNotEmpty;
+    final food = ref.watch(allFoodOrdersProvider);
+    final showFood = hasFood && ref.watch(_showFoodProvider);
+    final openFood = (food.value ?? const <FoodOrder>[]).where((o) => o.status.isOpen).length;
     return Scaffold(
       appBar: AppBar(
         title: const StationSwitcher(),
@@ -59,7 +77,37 @@ class BookingsPage extends ConsumerWidget {
         ],
       ),
       body: Column(children: [
+        if (hasFood)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: SegmentedButton<bool>(
+              segments: [
+                const ButtonSegment(value: false, icon: Icon(Icons.ev_station_rounded), label: Text('Charging', key: ValueKey('bookings-charging'))),
+                ButtonSegment(
+                  value: true,
+                  icon: const Icon(Icons.room_service_rounded),
+                  label: Text(openFood > 0 ? 'Food orders ($openFood)' : 'Food orders', key: const ValueKey('bookings-food')),
+                ),
+              ],
+              selected: {showFood},
+              showSelectedIcon: false,
+              onSelectionChanged: (v) => ref.read(_showFoodProvider.notifier).set(v.first),
+            ),
+          ),
+        if (showFood) Expanded(child: _FoodOrdersList(food: food)) else ...[
         _DayStrip(offset: offset, onSelect: ref.read(_dayProvider.notifier).set),
+        if (staffOnly)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: Row(children: [
+              Icon(Icons.info_outline_rounded, size: 16, color: t.colorScheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text('Bookings show here after the customer checks in. Use the Check in tab to check someone in.',
+                    style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
+              ),
+            ]),
+          ),
         Expanded(
           child: RefreshIndicator(
             onRefresh: () async => ref.invalidate(_dayBookingsProvider),
@@ -83,7 +131,9 @@ class BookingsPage extends ConsumerWidget {
                         EmptyState(
                           icon: Icons.event_available_rounded,
                           title: 'A quiet day',
-                          message: 'Nothing booked on ${Fmt.dateOnly(day)}. New bookings appear here instantly.',
+                          message: staffOnly
+                              ? 'No one has checked in on ${Fmt.dateOnly(day)} yet.'
+                              : 'Nothing booked on ${Fmt.dateOnly(day)}. New bookings appear here instantly.',
                         ),
                       ]);
                     }
@@ -91,7 +141,10 @@ class BookingsPage extends ConsumerWidget {
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                       itemCount: visible.length,
                       separatorBuilder: (_, _) => const SizedBox(height: 10),
-                      itemBuilder: (context, i) => Entrance(index: i, child: BookingTile(visible[i])),
+                      itemBuilder: (context, i) => Entrance(
+                        index: i,
+                        child: BookingTile(visible[i], food: (food.value ?? const <FoodOrder>[]).where((o) => o.bookingId == visible[i].id).firstOrNull),
+                      ),
                     );
                   },
                 ),
@@ -99,6 +152,7 @@ class BookingsPage extends ConsumerWidget {
             ),
           ),
         ),
+        ],
       ]),
     );
   }
@@ -186,9 +240,50 @@ class _DayPill extends StatelessWidget {
   }
 }
 
+/// Today's and open food orders of my restaurants, soonest first.
+class _FoodOrdersList extends ConsumerWidget {
+  const _FoodOrdersList({required this.food});
+  final AsyncValue<List<FoodOrder>> food;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    void reload() {
+      for (final r in ref.read(orderRestaurantsProvider)) {
+        ref.invalidate(foodOrdersProvider(r.id));
+      }
+    }
+
+    return RefreshIndicator(
+      onRefresh: () async => reload(),
+      child: AsyncView(
+        value: food,
+        onRetry: reload,
+        loading: const Padding(padding: EdgeInsets.all(16), child: SkeletonList(count: 3)),
+        builder: (list) => list.isEmpty
+            ? ListView(children: const [
+                EmptyState(icon: Icons.room_service_outlined, title: 'No food orders today', message: 'Orders from customers charging nearby show here.'),
+              ])
+            : ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
+                for (final o in list) FoodOrderCard(o),
+                Center(
+                  child: TextButton.icon(
+                    onPressed: () => context.go('/food'),
+                    icon: const Icon(Icons.open_in_new_rounded),
+                    label: const Text('Open the orders inbox'),
+                  ),
+                ),
+              ]),
+      ),
+    );
+  }
+}
+
 class BookingTile extends StatelessWidget {
-  const BookingTile(this.b, {super.key});
+  const BookingTile(this.b, {super.key, this.food});
   final Booking b;
+
+  /// The customer's food order from my restaurant for this booking.
+  final FoodOrder? food;
 
   @override
   Widget build(BuildContext context) {
@@ -229,6 +324,13 @@ class BookingTile extends StatelessWidget {
                       Wrap(spacing: 6, runSpacing: 4, children: [
                         StatusChip.booking(b.status),
                         if (!b.paymentStatus.settled) StatusChip.payment(b.paymentStatus),
+                        if (food != null)
+                          Row(mainAxisSize: MainAxisSize.min, key: const ValueKey('booking-food'), children: [
+                            const Icon(Icons.room_service_rounded, size: 16, color: restaurantAccent),
+                            const SizedBox(width: 4),
+                            Text('Food ${food!.orderNo}',
+                                style: t.textTheme.labelMedium?.copyWith(color: restaurantAccent, fontWeight: FontWeight.w700)),
+                          ]),
                       ]),
                     ]),
                   ),

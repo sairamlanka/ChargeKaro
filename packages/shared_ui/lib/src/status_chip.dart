@@ -18,6 +18,10 @@ class StatusChip extends StatelessWidget {
   StatusChip.maintenance(MaintenanceStatus s, {Key? key}) : this(s.label, key: key, tone: maintenanceTone(s));
   StatusChip.expense(ExpenseStatus s, {Key? key}) : this(s.label, key: key, tone: expenseTone(s));
   StatusChip.refund(RefundStatus s, {Key? key}) : this(s.label, key: key, tone: refundTone(s));
+  StatusChip.garage(GarageStatus s, {Key? key}) : this(s.label, key: key, tone: garageTone(s));
+  StatusChip.assistance(AssistanceStatus s, {Key? key}) : this(s.label, key: key, tone: assistanceTone(s));
+  StatusChip.restaurant(RestaurantStatus s, {Key? key}) : this(s.label, key: key, tone: restaurantTone(s));
+  StatusChip.foodOrder(FoodOrderStatus s, {Key? key}) : this(s.label, key: key, tone: foodOrderTone(s));
 
   final String label;
   final StatusTone tone;
@@ -41,6 +45,37 @@ class StatusChip extends StatelessWidget {
       ),
     );
   }
+
+  static StatusTone restaurantTone(RestaurantStatus s) => switch (s) {
+        RestaurantStatus.incomplete => StatusTone.neutral,
+        RestaurantStatus.pendingVerification => StatusTone.info,
+        RestaurantStatus.verified => StatusTone.success,
+        RestaurantStatus.rejected => StatusTone.warning,
+        RestaurantStatus.suspended || RestaurantStatus.deactivated => StatusTone.danger,
+      };
+
+  static StatusTone foodOrderTone(FoodOrderStatus s) => switch (s) {
+        FoodOrderStatus.placed => StatusTone.warning,
+        FoodOrderStatus.accepted || FoodOrderStatus.preparing => StatusTone.info,
+        FoodOrderStatus.ready || FoodOrderStatus.pickedUp => StatusTone.success,
+        FoodOrderStatus.rejected || FoodOrderStatus.autoCancelled || FoodOrderStatus.noShow => StatusTone.danger,
+      };
+
+  static StatusTone garageTone(GarageStatus s) => switch (s) {
+        GarageStatus.draft => StatusTone.neutral,
+        GarageStatus.pendingVerification => StatusTone.info,
+        GarageStatus.active => StatusTone.success,
+        GarageStatus.rejected => StatusTone.warning,
+        GarageStatus.suspended || GarageStatus.deactivated => StatusTone.danger,
+      };
+
+  static StatusTone assistanceTone(AssistanceStatus s) => switch (s) {
+        AssistanceStatus.searching => StatusTone.info,
+        AssistanceStatus.noResponse || AssistanceStatus.garageCancelled => StatusTone.warning,
+        AssistanceStatus.completed => StatusTone.success,
+        AssistanceStatus.cancelledByCustomer || AssistanceStatus.cancelledByAdmin || AssistanceStatus.expired => StatusTone.neutral,
+        _ => StatusTone.info,
+      };
 
   static StatusTone stationTone(StationStatus s) => switch (s) {
         StationStatus.draft => StatusTone.neutral,

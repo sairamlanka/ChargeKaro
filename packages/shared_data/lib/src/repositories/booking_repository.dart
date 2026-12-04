@@ -128,6 +128,22 @@ class BookingRepository extends Repository {
       CheckinResult.fromJson(await rpc<Object?>(
           'complete_charging', {'p_booking_id': bookingId, 'p_idempotency_key': idempotencyKey, 'p_device_id': deviceId}));
 
+  /// Prepaid booking: the station finished charging and reports the units
+  /// actually delivered. Unused units are refunded to the customer.
+  Future<CheckinResult> completeChargingWithUnits(String bookingId,
+          {required double deliveredKwh, required String idempotencyKey, String? deviceId}) async =>
+      CheckinResult.fromJson(await rpc<Object?>('complete_charging_with_units', {
+        'p_booking_id': bookingId,
+        'p_delivered_kwh': deliveredKwh,
+        'p_idempotency_key': idempotencyKey,
+        'p_device_id': deviceId,
+      }));
+
+  /// Prepaid booking the station cannot charge (charger fault, wrong
+  /// connector...). Cancels it and refunds the customer in full.
+  Future<void> reportCannotCharge(String bookingId, String reason) async =>
+      rpc<Object?>('report_cannot_charge', {'p_booking_id': bookingId, 'p_reason': reason});
+
   /// Today's checkable bookings for offline use (no customer data).
   Future<OfflineCache> offlineCache(String stationId, {String? deviceId}) async {
     final json = await rpc<Map<String, dynamic>>('get_offline_checkin_cache', {'p_station_id': stationId, 'p_device_id': deviceId});

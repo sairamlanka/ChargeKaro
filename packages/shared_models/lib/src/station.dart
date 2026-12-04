@@ -26,6 +26,7 @@ class Business {
     this.registeredState,
     this.registeredPostalCode,
     this.statusReason,
+    this.companyId,
   });
 
   factory Business.fromJson(Object? json) {
@@ -51,8 +52,12 @@ class Business {
       statusReason: j.strOrNull('status_reason'),
       isDemo: j.boolean('is_demo'),
       createdAt: j.dateTime('created_at'),
+      companyId: j.strOrNull('company_id'),
     );
   }
+
+  /// Franchise company (brand) this business belongs to, if any.
+  final String? companyId;
 
   final String id;
   final String ownerId;
@@ -194,7 +199,7 @@ class Station {
 
 @immutable
 class Connector {
-  const Connector({required this.id, required this.number, required this.type, this.maxPowerKw});
+  const Connector({required this.id, required this.number, required this.type, this.maxPowerKw, this.advanceBooking = false});
 
   factory Connector.fromJson(Object? json) {
     final j = Json.of(json);
@@ -203,6 +208,7 @@ class Connector {
       number: j.integer('connector_number'),
       type: ConnectorType.parse(j.strOrNull('connector_type')),
       maxPowerKw: j['max_power_kw'] == null ? null : j.number('max_power_kw'),
+      advanceBooking: j['advance_booking'] == true,
     );
   }
 
@@ -210,6 +216,10 @@ class Connector {
   final int number;
   final ConnectorType type;
   final double? maxPowerKw;
+
+  /// The owner opened this connector for advance booking (customers pick a
+  /// time ahead). Off = walk-in only.
+  final bool advanceBooking;
 }
 
 @immutable
@@ -566,6 +576,8 @@ class BusinessMember {
     this.email,
     this.phone,
     this.stationIds = const [],
+    this.garageIds = const [],
+    this.restaurantIds = const [],
   });
 
   factory BusinessMember.fromJson(Object? json) {
@@ -581,6 +593,10 @@ class BusinessMember {
       email: profile?.strOrNull('email'),
       phone: profile?.strOrNull('phone'),
       stationIds: j.objects('station_assignments').map((a) => a.str('station_id')).toList(),
+      garageIds: j['garage_assignments'] is List ? j.objects('garage_assignments').map((a) => a.str('garage_id')).toList() : const [],
+      restaurantIds: j['restaurant_assignments'] is List
+          ? j.objects('restaurant_assignments').map((a) => a.str('restaurant_id')).toList()
+          : const [],
     );
   }
 
@@ -593,6 +609,12 @@ class BusinessMember {
   final String? email;
   final String? phone;
   final List<String> stationIds;
+
+  /// Garages a mechanic works at.
+  final List<String> garageIds;
+
+  /// Restaurants a restaurant staff member works at.
+  final List<String> restaurantIds;
 
   String get displayName => fullName ?? email ?? 'Member';
 }

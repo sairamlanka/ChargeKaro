@@ -4,14 +4,21 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config.dart';
 import 'repositories/admin_repository.dart';
+import 'repositories/assistance_repository.dart';
 import 'repositories/auth_repository.dart';
 import 'repositories/booking_repository.dart';
+import 'repositories/company_repository.dart';
+import 'repositories/connector_repository.dart';
+import 'repositories/ev_model_repository.dart';
 import 'repositories/finance_repository.dart';
 import 'repositories/location_repository.dart';
 import 'repositories/notification_repository.dart';
 import 'repositories/onboarding_repository.dart';
+import 'repositories/restaurant_repository.dart';
 import 'repositories/station_repository.dart';
 import 'repositories/team_repository.dart';
+import 'repositories/security_repository.dart';
+import 'repositories/support_repository.dart';
 
 /// Overridden in main() once Supabase is initialised, and in tests with fakes.
 final appConfigProvider = Provider<AppConfig>((ref) => AppConfig.fromEnvironment());
@@ -20,8 +27,16 @@ final supabaseClientProvider = Provider<SupabaseClient>(
   (ref) => throw UnimplementedError('supabaseClientProvider must be overridden after Supabase.initialize'),
 );
 
+/// Which app is running: 'business' or 'admin' (overridden in each app's
+/// main). Sign-ins of accounts that belong to another app are refused.
+final clientAppProvider = Provider<String?>((ref) => null);
+
 final authRepositoryProvider = Provider<AuthRepository>(
-  (ref) => AuthRepository(ref.watch(supabaseClientProvider), redirectUrl: ref.watch(appConfigProvider).authRedirectUrl),
+  (ref) => AuthRepository(
+    ref.watch(supabaseClientProvider),
+    redirectUrl: ref.watch(appConfigProvider).authRedirectUrl,
+    app: ref.watch(clientAppProvider),
+  ),
 );
 final stationRepositoryProvider = Provider<StationRepository>((ref) => StationRepository(ref.watch(supabaseClientProvider)));
 final onboardingRepositoryProvider =
@@ -30,6 +45,8 @@ final bookingRepositoryProvider = Provider<BookingRepository>((ref) => BookingRe
 final notificationRepositoryProvider =
     Provider<NotificationRepository>((ref) => NotificationRepository(ref.watch(supabaseClientProvider)));
 final adminRepositoryProvider = Provider<AdminRepository>((ref) => AdminRepository(ref.watch(supabaseClientProvider)));
+final securityRepositoryProvider = Provider<SecurityRepository>((ref) => SecurityRepository(ref.watch(supabaseClientProvider)));
+final supportRepositoryProvider = Provider<SupportRepository>((ref) => SupportRepository(ref.watch(supabaseClientProvider)));
 final teamRepositoryProvider = Provider<TeamRepository>((ref) => TeamRepository(ref.watch(supabaseClientProvider)));
 final locationRepositoryProvider = Provider<LocationRepository>((ref) => LocationRepository(ref.watch(supabaseClientProvider)));
 
@@ -39,6 +56,24 @@ final locationDistrictsProvider =
     FutureProvider.family<List<Place>, int>((ref, stateId) => ref.watch(locationRepositoryProvider).districts(stateId));
 final locationCitiesProvider =
     FutureProvider.family<List<Place>, int>((ref, districtId) => ref.watch(locationRepositoryProvider).cities(districtId));
+
+final companyRepositoryProvider = Provider<CompanyRepository>((ref) => CompanyRepository(ref.watch(supabaseClientProvider)));
+
+final connectorRepositoryProvider = Provider<ConnectorRepository>((ref) => ConnectorRepository(ref.watch(supabaseClientProvider)));
+
+/// Active connectors in display order. Invalidate after the list changes.
+final connectorTypesProvider = FutureProvider<List<ConnectorCatalogEntry>>((ref) => ref.watch(connectorRepositoryProvider).types());
+
+final evModelRepositoryProvider = Provider<EvModelRepository>((ref) => EvModelRepository(ref.watch(supabaseClientProvider)));
+
+/// Active cars for slot length suggestions. Invalidate after the list changes.
+final evModelsProvider = FutureProvider<List<EvModel>>((ref) => ref.watch(evModelRepositoryProvider).list());
+
+final assistanceRepositoryProvider =
+    Provider<AssistanceRepository>((ref) => AssistanceRepository(ref.watch(supabaseClientProvider)));
+
+final restaurantRepositoryProvider =
+    Provider<RestaurantRepository>((ref) => RestaurantRepository(ref.watch(supabaseClientProvider)));
 
 final financeRepositoryProvider = Provider<FinanceRepository>((ref) => FinanceRepository(ref.watch(supabaseClientProvider)));
 
@@ -64,7 +99,21 @@ final platformAccessProvider = FutureProvider<PlatformAccess>((ref) async {
 final businessAccessProvider = FutureProvider<List<BusinessAccess>>((ref) async {
   final userId = ref.watch(sessionUserIdProvider).value;
   if (userId == null) return const [];
-  return ref.watch(authRepositoryProvider).businessAccess();
+  final auth = ref.watch(authRepositoryProvider);
+  // A session from before the per-app check (e.g. an admin login): signed out.
+  if (auth.app == 'business') {
+    bool ok = true;
+    try {
+      ok = await auth.hasAppAccess();
+    } catch (_) {
+      // Offline: RLS still limits what the session can see.
+    }
+    if (!ok) {
+      await auth.signOut();
+      return const [];
+    }
+  }
+  return auth.businessAccess();
 });
 
 final unreadNotificationsProvider = FutureProvider<int>((ref) async {

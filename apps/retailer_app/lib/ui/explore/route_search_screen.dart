@@ -10,6 +10,7 @@ import '../../l10n/l10n.dart';
 import '../../state/place_suggestions.dart';
 import '../../state/search.dart';
 import '../common/fallback.dart';
+import 'connector_sheet.dart';
 
 enum _End { from, to }
 
@@ -169,11 +170,12 @@ class _RouteSearchScreenState extends ConsumerState<RouteSearchScreen> {
     });
   }
 
-  void _go() {
+  Future<void> _go() async {
     final from = _from;
     final to = _to;
     if (from == null || to == null) return;
     FocusScope.of(context).unfocus();
+    if (!await askConnectorOnce(context, ref) || !mounted) return;
     ref.read(searchProvider.notifier).setTrip(from, to);
     context.pop();
   }

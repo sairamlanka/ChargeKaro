@@ -13,8 +13,10 @@ dependencies:
     sdk: flutter
   flutter_riverpod: ^3.4.3
   intl: ^0.20.2
+  qr_flutter: ^4.1.0
   shared_data:
   shared_models:
+  supabase_flutter: ^2.18.3
 
 dev_dependencies:
   flutter_lints: ^6.0.0
@@ -24,6 +26,8 @@ dev_dependencies:
 flutter:
   assets:
     - assets/chargekaro_logo.jpg
+    - assets/chargekaro_business_logo.jpg
+    - assets/chargekaro_admin_logo.jpg
   fonts:
     # Plus Jakarta Sans (SIL Open Font License 1.1, see fonts/OFL.txt).
     # Latin + Latin Extended subsets, which include the rupee sign.

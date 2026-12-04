@@ -6,6 +6,10 @@ import 'package:shared_models/shared_models.dart';
 import 'package:shared_ui/shared_ui.dart';
 
 import '../state.dart';
+import 'garage/garages_page.dart';
+import 'more/more_pages.dart';
+import 'restaurant/restaurant_state.dart';
+import 'restaurant/restaurants_page.dart';
 import '../widgets/station_card.dart';
 
 final _todayProvider = FutureProvider.autoDispose<List<Booking>>((ref) async {
@@ -49,10 +53,15 @@ class HomePage extends ConsumerWidget {
           ref.invalidate(businessAccessProvider);
           ref.invalidate(stationsProvider);
           ref.invalidate(_todayProvider);
+          ref.invalidate(garagesProvider);
+          ref.invalidate(garageInboxProvider);
+          ref.invalidate(restaurantsProvider);
         },
         child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 24), children: [
           _AccountBanner(access),
-          AsyncView(
+          if (access.showsRestaurant) _RestaurantSection(access),
+          if (access.showsGarage) _GarageSection(access),
+          if (access.showsCharging) AsyncView(
             value: stations,
             onRetry: () => ref.invalidate(stationsProvider),
             builder: (list) => list.isEmpty
@@ -75,6 +84,20 @@ class HomePage extends ConsumerWidget {
                       ]),
                       const SizedBox(height: 8),
                       for (final s in list) StationCard(s),
+                      // Owners with a restaurant near the station can add it.
+                      if (access.isOwner && !access.offersRestaurant) ...[
+                        const SizedBox(height: 16),
+                        Card(
+                          child: ListTile(
+                            key: const ValueKey('home-add-restaurant'),
+                            leading: const Icon(Icons.restaurant_rounded, color: restaurantAccent),
+                            title: const Text('Have a restaurant near your station?'),
+                            subtitle: const Text('Add it and customers charging here can pre-order food. Its orders show next to your bookings.'),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: () => showCapabilitiesSheet(context, ref, access),
+                          ),
+                        ),
+                      ],
                     ]),
                   ),
           ),
@@ -102,7 +125,11 @@ class _AccountBanner extends StatelessWidget {
       BusinessStatus.pendingVerification => (
           StatusTone.info,
           Icons.verified_outlined,
-          'Your business is verified when its first station is approved. Add a station and submit it for review.'
+          access.offersCharging
+              ? 'Your business is verified when its first station or garage is approved. Add one and submit it for review.'
+              : access.offersRestaurant && !access.offersGarage
+                  ? 'Your business is verified when your restaurant is approved. Finish its profile to 100% and ChargeKaro reviews it.'
+                  : 'Your business is verified when its first garage is approved. Add your garage and submit it for review.'
         ),
       BusinessStatus.suspended => (
           StatusTone.danger,
@@ -291,5 +318,130 @@ class _QuickActions extends StatelessWidget {
           ),
         ),
     ]);
+  }
+}
+
+/// Roadside section: live requests and each garage's online switch.
+class _GarageSection extends ConsumerWidget {
+  const _GarageSection(this.access);
+  final BusinessAccess access;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = Theme.of(context);
+    final garages = ref.watch(garagesProvider);
+    final inbox = ref.watch(garageInboxProvider).value ?? GarageInbox.empty;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 24),
+      child: AsyncView(
+        value: garages,
+        onRetry: () => ref.invalidate(garagesProvider),
+        builder: (list) {
+          if (list.isEmpty) {
+            return Card(
+              child: ListTile(
+                leading: const Icon(Icons.car_repair_rounded, color: Brand.amber),
+                title: Text(access.isOwner ? 'Add your garage' : 'No garage assigned'),
+                subtitle: Text(access.isOwner
+                    ? 'Receive breakdown requests from customers within 5 km.'
+                    : 'Ask the business owner to assign you to a garage.'),
+                trailing: access.isOwner ? const Icon(Icons.chevron_right_rounded) : null,
+                onTap: access.isOwner ? () => context.push('/garages/new') : null,
+              ),
+            );
+          }
+          final live = inbox.offers.length + inbox.jobs.length;
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Expanded(child: Text('Roadside assistance', style: t.textTheme.titleLarge)),
+              if (access.isOwner)
+                TextButton.icon(
+                  onPressed: () => context.push('/garages/new'),
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Add'),
+                ),
+            ]),
+            const SizedBox(height: 8),
+            Card(
+              color: inbox.offers.isNotEmpty ? Brand.amber.withValues(alpha: 0.16) : null,
+              child: ListTile(
+                leading: Icon(inbox.offers.isNotEmpty ? Icons.notifications_active_rounded : Icons.car_repair_rounded,
+                    color: inbox.offers.isNotEmpty ? Brand.amber : null),
+                title: Text(inbox.offers.isNotEmpty
+                    ? '${inbox.offers.length} new request${inbox.offers.length == 1 ? '' : 's'}'
+                    : inbox.jobs.isNotEmpty
+                        ? '${inbox.jobs.length} active job${inbox.jobs.length == 1 ? '' : 's'}'
+                        : 'No live requests'),
+                subtitle: Text(live == 0 ? 'Requests ring on this phone while a garage is online.' : 'Tap to respond.'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => context.go('/requests'),
+              ),
+            ),
+            for (final g in list) GarageCard(g),
+          ]);
+        },
+      ),
+    );
+  }
+}
+
+/// Food pre-orders: new orders to accept and each restaurant's profile.
+class _RestaurantSection extends ConsumerWidget {
+  const _RestaurantSection(this.access);
+  final BusinessAccess access;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = Theme.of(context);
+    final restaurants = ref.watch(restaurantsProvider);
+    final newOrders = ref.watch(newFoodOrderCountProvider);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 24),
+      child: AsyncView(
+        value: restaurants,
+        onRetry: () => ref.invalidate(restaurantsProvider),
+        builder: (list) {
+          if (list.isEmpty) {
+            return Card(
+              child: ListTile(
+                leading: const Icon(Icons.restaurant_rounded, color: restaurantAccent),
+                title: Text(access.isOwner ? 'Add your restaurant' : 'No restaurant assigned'),
+                subtitle: Text(access.isOwner
+                    ? 'Customers charging nearby pre-order food, ready when they arrive.'
+                    : 'Ask the business owner to assign you to a restaurant.'),
+                trailing: access.isOwner ? const Icon(Icons.chevron_right_rounded) : null,
+                onTap: access.isOwner ? () => context.push('/restaurant/new') : null,
+              ),
+            );
+          }
+          final canOrders = access.canRestaurant(BusinessPermission.foodOrders);
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Expanded(child: Text('Food orders', style: t.textTheme.titleLarge)),
+              if (access.isOwner)
+                TextButton.icon(
+                  onPressed: () => context.push('/restaurant/new'),
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Add'),
+                ),
+            ]),
+            const SizedBox(height: 8),
+            if (canOrders)
+              Card(
+                color: newOrders > 0 ? restaurantAccent.withValues(alpha: 0.12) : null,
+                child: ListTile(
+                  leading: Icon(newOrders > 0 ? Icons.notifications_active_rounded : Icons.room_service_outlined,
+                      color: newOrders > 0 ? restaurantAccent : null),
+                  title: Text(newOrders > 0 ? '$newOrders new order${newOrders == 1 ? '' : 's'} to accept' : 'No new orders'),
+                  subtitle: Text(newOrders > 0 ? 'Accept within 10 minutes or it is cancelled and refunded.' : 'Tap to see today\'s orders.'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => context.go('/food'),
+                ),
+              ),
+            for (final r in list) RestaurantCard(r),
+          ]);
+        },
+      ),
+    );
   }
 }

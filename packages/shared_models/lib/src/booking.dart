@@ -45,6 +45,10 @@ class Booking {
     this.compatibility,
     this.stationTimezone,
     this.checkedInByName,
+    this.chargeAmount = const Money.zero(),
+    this.chargeKwh,
+    this.deliveredKwh,
+    this.chargePaid = false,
   });
 
   /// Accepts table rows (with `period`) and RPC projections (with start_at/end_at).
@@ -96,6 +100,10 @@ class Booking {
       compatibility: j.objectOrNull('compatibility') == null ? null : ChargerCompatibility.fromJson(j['compatibility']),
       stationTimezone: j.strOrNull('station_timezone'),
       checkedInByName: j.strOrNull('checked_in_by_name'),
+      chargeAmount: Money(j.integer('charge_amount_paise', 0)),
+      chargeKwh: j['charge_kwh'] == null ? null : j.number('charge_kwh'),
+      deliveredKwh: j['delivered_kwh'] == null ? null : j.number('delivered_kwh'),
+      chargePaid: j.boolOrNull('charge_paid') ?? false,
     );
   }
 
@@ -146,6 +154,19 @@ class Booking {
 
   /// Staff member who checked the booking in (admin search only).
   final String? checkedInByName;
+
+  /// Prepaid charging bill (walk-in): the customer paid this up front through
+  /// ChargeKaro and the station is paid out after charging. Zero for
+  /// bookings where charging is paid at the station.
+  final Money chargeAmount;
+  final double? chargeKwh;
+  final double? deliveredKwh;
+  final bool chargePaid;
+
+  bool get prepaid => chargeAmount.paise > 0;
+
+  /// What the customer paid online: booking fee plus any prepaid bill.
+  Money get total => bookingFee + chargeAmount;
 
   /// What staff call the booking: the customer's name once revealed,
   /// otherwise the reference.

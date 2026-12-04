@@ -9,8 +9,8 @@ import 'app.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   AppLogging.start(AppConfig.fromEnvironment(), app: 'ChargeKaro Admin');
-  // The logo shows for 3 seconds while the app starts up behind it.
-  runApp(const SplashGate(load: _start));
+  // The Admin logo shows for 3 seconds while the app starts up behind it.
+  runApp(const SplashGate(load: _start, logo: adminLogoAsset));
 }
 
 Future<Widget> _start() async {
@@ -19,10 +19,11 @@ Future<Widget> _start() async {
     Logger('App').severe('Not configured: ${config.problems.join(' ')}');
     return MaterialApp(theme: AppTheme.light(), home: SetupRequiredScreen(appName: 'ChargeKaro Admin', problems: config.problems));
   }
-  await Supabase.initialize(url: config.supabaseUrl, publishableKey: config.supabaseKey, debug: false);
+  await initializeSupabase(config);
   return ProviderScope(
     overrides: [
       appConfigProvider.overrideWithValue(config),
+      clientAppProvider.overrideWithValue('admin'),
       supabaseClientProvider.overrideWithValue(Supabase.instance.client),
     ],
     child: const AdminApp(),

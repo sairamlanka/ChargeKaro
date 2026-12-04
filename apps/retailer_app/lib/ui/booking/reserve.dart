@@ -6,11 +6,13 @@ import 'package:shared_models/shared_models.dart';
 import 'package:shared_ui/shared_ui.dart';
 
 import '../../data/models.dart';
+import '../../data/retail_repository.dart';
 import '../../l10n/l10n.dart';
 import '../../state/booking_flow.dart';
 import '../../state/providers.dart';
 import '../common/fallback.dart';
 import 'flow_widgets.dart';
+import 'phone_verification.dart';
 
 /// A name the booking can be made under: two characters or more, with at
 /// least one letter.
@@ -19,18 +21,22 @@ bool isValidName(String name) {
   return s.length >= 2 && RegExp(r"[A-Za-zఀ-౿]").hasMatch(s);
 }
 
-/// Moves on from the slot picker. A guest (or a session without a verified
-/// mobile) fills in the details and verifies the number. A signed-in
+/// Moves on from the slot picker. A guest must sign in or sign up first
+/// (the sign-in screen opens and the booking carries on once signed in; the
+/// chosen time is kept). A signed-in account without a mobile (Google
+/// sign-up) adds it in a popup first. A signed-in
 /// customer skips both: their profile supplies the contact details and the
 /// time is reserved straight away, unless the profile lacks a name or the
 /// current terms were never accepted, in which case only those are asked.
 Future<void> continueBooking(BuildContext context, WidgetRef ref) async {
   final repo = ref.read(retailRepositoryProvider);
-  final phone = repo.sessionPhone;
-  if (!repo.signedIn || phone == null) {
-    await context.push('/book/details');
-    return;
+  if (!repo.signedIn) {
+    final signedIn = await context.push<bool>('/sign-in?for=booking');
+    if (signedIn != true || !context.mounted || !repo.signedIn) return;
   }
+  // The booking's contact number: the login's mobile, else the one saved on
+  // the profile. Only when neither exists (e.g. signed up with Google or
+  // email and no number was saved) is it asked for, once, in a popup.
   CustomerProfile? profile;
   bool accepted;
   try {
@@ -39,6 +45,16 @@ Future<void> continueBooking(BuildContext context, WidgetRef ref) async {
   } catch (_) {
     // Can't tell what is on file: the details screen asks for what it needs.
     if (context.mounted) await context.push('/book/details?only=name,terms');
+    return;
+  }
+  if (!context.mounted) return;
+  var phone = repo.sessionPhone ?? normalizeMobile(profile?.phone ?? '');
+  if (phone == null) {
+    if (!await showAddMobileSheet(context) || !context.mounted) return;
+    phone = repo.sessionPhone;
+  }
+  if (phone == null) {
+    if (context.mounted) await context.push('/book/details');
     return;
   }
   final name = profile?.fullName?.trim() ?? '';
@@ -74,14 +90,7 @@ Future<bool> reserveDraft(BuildContext context, WidgetRef ref, {bool recordConse
         ref.invalidate(termsAcceptedProvider);
       }
     }
-    final b = await repo.createHold(
-      stationId: d.stationId,
-      connector: d.connector,
-      start: d.start,
-      end: d.end,
-      idempotencyKey: d.idempotencyKey,
-      vehicleLabel: d.vehicleLabel.isEmpty ? null : d.vehicleLabel,
-    );
+    final b = await holdForDraft(repo, d);
     flow.attachBooking(b.id);
     ref.invalidate(myBookingsProvider);
     if (!context.mounted) return true;
@@ -102,6 +111,33 @@ Future<bool> reserveDraft(BuildContext context, WidgetRef ref, {bool recordConse
     if (context.mounted) await _showHoldFailure(context, f, d);
     return false;
   }
+}
+
+/// Makes the server-side hold for [d]: a slot ahead, or a walk-in charge
+/// that starts now.
+Future<CustomerBooking> holdForDraft(RetailRepository repo, BookingDraft d) async {
+  final vehicle = d.vehicleLabel.isEmpty ? null : d.vehicleLabel;
+  final w = d.walkIn;
+  if (w != null) {
+    return repo.createWalkInHold(
+      stationId: d.stationId,
+      minutes: w.minutes,
+      idempotencyKey: d.idempotencyKey,
+      chargeBy: w.by.wire,
+      chargeValue: w.value,
+      chargeKwh: w.kwh,
+      connector: d.connector,
+      vehicleLabel: vehicle,
+    );
+  }
+  return repo.createHold(
+    stationId: d.stationId,
+    connector: d.connector,
+    start: d.start,
+    end: d.end,
+    idempotencyKey: d.idempotencyKey,
+    vehicleLabel: vehicle,
+  );
 }
 
 /// Booking-hold errors explained with the next step that makes sense.

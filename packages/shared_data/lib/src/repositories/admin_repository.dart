@@ -59,6 +59,68 @@ class AdminRepository extends Repository {
   Future<Map<String, dynamic>> deactivateStation(String stationId, String reason) =>
       rpc<Map<String, dynamic>>('deactivate_station', {'p_station_id': stationId, 'p_reason': reason});
 
+  /// Every charging point with its station, for the dashboard drill-down.
+  /// [maintenance] keeps points in maintenance or out of service.
+  Future<List<({ChargingPoint point, String stationName, String city, StationStatus stationStatus})>> chargingPoints(
+      {bool maintenance = false, String? search}) async {
+    var q = client.from('charging_points').select('*, charging_connectors(*), stations!inner(name, city, status)').isFilter('archived_at', null);
+    if (maintenance) q = q.inFilter('operational_status', ['maintenance', 'out_of_service']);
+    if (search != null && search.trim().isNotEmpty) {
+      q = q.ilike('stations.name', '%${search.trim().replaceAll(RegExp(r'[%,()*]'), ' ')}%');
+    }
+    final list = await guard(() => q.order('station_id').order('code').limit(1000));
+    return [
+      for (final r in list)
+        (
+          point: ChargingPoint.fromJson(r),
+          stationName: ((r['stations'] as Map?)?['name'] as String?) ?? 'Station',
+          city: ((r['stations'] as Map?)?['city'] as String?) ?? '',
+          stationStatus: StationStatus.parse((r['stations'] as Map?)?['status'] as String?),
+        ),
+    ];
+  }
+
+  // ---- Users (customers, station teams, garage teams) ----------------------------------
+  //
+  // Reading needs users.read; editing users.manage and exporting users.export,
+  // which only platform admins hold unless one granted them.
+
+  Future<AdminUserPage> users(UserKind kind, {String? search, int limit = 50, int offset = 0}) async =>
+      AdminUserPage.fromJson(await rpc<Object?>('admin_list_users',
+          {'p_kind': kind.wire, 'p_search': search, 'p_limit': limit, 'p_offset': offset}));
+
+  Future<AdminUserCounts> userCounts() async => AdminUserCounts.fromJson(await rpc<Object?>('admin_user_counts'));
+
+  Future<AdminUserDetail> user(String userId) async =>
+      AdminUserDetail.fromJson(await rpc<Object?>('admin_get_user', {'p_user_id': userId}));
+
+  /// Customers' "Report a problem" submissions (stations.manage), newest first.
+  Future<List<CustomerReport>> customerReports({String? status}) async =>
+      ((await rpc<Object?>('admin_list_customer_reports', {'p_status': status})) as List? ?? const [])
+          .map(CustomerReport.fromJson)
+          .toList();
+
+  /// open, acknowledged or resolved; the note is kept with the report (audited).
+  Future<void> setCustomerReportStatus(String id, String status, {String? note}) =>
+      rpc<void>('admin_set_customer_report_status', {'p_id': id, 'p_status': status, 'p_note': note});
+
+  Future<List<DeletionRequest>> deletionRequests() async =>
+      ((await rpc<Object?>('admin_list_deletion_requests')) as List? ?? const []).map(DeletionRequest.fromJson).toList();
+
+  Future<void> updateUserName(String userId, String fullName, String reason) =>
+      rpc<void>('admin_update_user_name', {'p_user_id': userId, 'p_full_name': fullName, 'p_reason': reason});
+
+  Future<void> setMemberActive(String memberId, {required bool active, required String reason}) =>
+      rpc<void>('admin_set_member_status', {'p_member_id': memberId, 'p_active': active, 'p_reason': reason});
+
+  Future<void> decideDeletion(String requestId, {required bool approve, required String note}) =>
+      rpc<void>('admin_decide_account_deletion', {'p_request_id': requestId, 'p_approve': approve, 'p_note': note});
+
+  Future<List<AdminUserRow>> exportUsers(UserKind kind, {String? search}) async =>
+      ((await rpc<Object?>('admin_export_users', {'p_kind': kind.wire, 'p_search': search})) as List? ?? const [])
+          .map(AdminUserRow.fromJson)
+          .toList();
+
   // ---- Platform staff -------------------------------------------------------------
 
   Future<List<StaffMember>> staff() => rows(

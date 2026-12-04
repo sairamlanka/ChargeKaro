@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HTTPS only (no plain http). No <trust-anchors> here: Android then trusts
+     only its built-in certificate authorities (never user-installed ones),
+     which is the safe default. Supabase certificate pinning is done in Dart
+     (shared_data/security). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Debug builds only: also trust user-installed CAs, so a proxy can be
+         used for testing. Ignored in release builds. -->
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>

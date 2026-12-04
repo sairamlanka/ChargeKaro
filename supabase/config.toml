@@ -161,7 +161,7 @@ site_url = "http://127.0.0.1:8080"
 # The public URL that Auth serves on. Defaults to the API external URL with `/auth/v1` appended.
 # external_url = ""
 # A list of *exact* URLs that auth providers are permitted to redirect to post authentication.
-additional_redirect_urls = ["http://127.0.0.1:8080", "http://localhost:8080", "in.chargekaro.business://login-callback", "in.chargekaro.admin://login-callback"]
+additional_redirect_urls = ["http://127.0.0.1:8080", "http://localhost:8080", "in.chargekaro.business://login-callback", "in.chargekaro.business://auth-callback", "in.chargekaro.admin://login-callback", "in.chargekaro.app://login-callback"]
 # How long tokens are valid for, in seconds. Defaults to 3600 (1 hour), maximum 604,800 (1 week).
 jwt_expiry = 3600
 # JWT issuer URL. If not set, defaults to auth.external_url.
@@ -284,9 +284,12 @@ max_frequency = "5s"
 # uri = "pg-functions://postgres/auth/before-user-created-hook"
 
 # This hook runs before a token is issued and allows you to add additional claims based on the authentication method used.
-# [auth.hook.custom_access_token]
-# enabled = true
-# uri = "pg-functions://<database>/<schema>/<hook_name>"
+# Refuses tokens for blocked users and password sign-in for locked-out emails
+# (20261120000200_security_center.sql). On the hosted project turn it on in
+# Authentication > Hooks > Customize Access Token.
+[auth.hook.custom_access_token]
+enabled = true
+uri = "pg-functions://postgres/public/custom_access_token_hook"
 
 # Configure one of the supported SMS providers: `twilio`, `twilio_verify`, `messagebird`, `textlocal`, `vonage`.
 [auth.sms.twilio]
@@ -303,8 +306,9 @@ max_enrolled_factors = 10
 
 # Control MFA via App Authenticator (TOTP)
 [auth.mfa.totp]
-enroll_enabled = false
-verify_enabled = false
+# Required for admin and business owner logins (2026-11-20).
+enroll_enabled = true
+verify_enabled = true
 
 # Configure MFA via Phone Messaging
 [auth.mfa.phone]
@@ -427,6 +431,9 @@ verify_jwt = true
 [functions.payments-verify]
 verify_jwt = true
 
+[functions.food-payments]
+verify_jwt = true
+
 [functions.razorpay-webhook]
 verify_jwt = false
 
@@ -468,4 +475,37 @@ verify_jwt = true
 
 # Customer App phone sign-in through Firebase: callers are not signed in yet.
 [functions.firebase-phone-auth]
+verify_jwt = false
+
+# Customer App sign-in codes by WhatsApp/SMS: callers are not signed in yet.
+[functions.phone-otp]
+verify_jwt = false
+
+# Meta WhatsApp delivery reports (signed with the app secret, not a JWT).
+[functions.whatsapp-webhook]
+verify_jwt = false
+
+# Customer email verification codes (signed-in customers only).
+[functions.email-verify]
+verify_jwt = true
+
+# Customer sign-in by email code while WhatsApp/SMS are off: callers are not signed in yet.
+[functions.email-otp]
+verify_jwt = false
+
+# Admin and business app password sign-in: lockout after 5 tries, failed-login
+# and new-device alerts. Callers are not signed in yet.
+[functions.secure-login]
+verify_jwt = false
+
+# Play Integrity / rooted-device reports from the apps (log only).
+[functions.app-integrity]
+verify_jwt = true
+
+# Live connector availability through the static-IP relay (demo mode until the relay exists).
+[functions.connector-availability]
+verify_jwt = false
+
+# Emails support tickets not accepted within 15 minutes. Called by pg_cron with x-cron-secret.
+[functions.support-escalations]
 verify_jwt = false

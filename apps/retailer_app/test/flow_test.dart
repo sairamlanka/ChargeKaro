@@ -30,7 +30,7 @@ void main() {
         locationServiceProvider.overrideWithValue(FakeLocation(const LocationFailed(LocationProblem.denied))),
       ], child: const ExploreScreen()));
       await settle(t);
-      expect(find.text('Find a charger near you'), findsOneWidget);
+      expect(find.text('Find EV Chargers\nNear You'), findsOneWidget);
       await t.tap(find.text('Near Me').first);
       await settle(t);
       expect(find.text('Location not allowed'), findsOneWidget);
@@ -49,7 +49,8 @@ void main() {
         child: const ExploreScreen(),
       ));
       await settle(t);
-      expect(find.text('మీ దగ్గరలో ఛార్జర్ కనుగొనండి'), findsOneWidget);
+      expect(find.text('మీ దగ్గరలో\nEV ఛార్జర్లు'), findsOneWidget);
+      expect(find.text('ఛార్జర్లు కనుగొనండి'), findsNothing, reason: 'Near Me shows the nearby button');
     });
   });
 
@@ -68,39 +69,47 @@ void main() {
     GoRouter router() => GoRouter(initialLocation: '/s', routes: [
           GoRoute(path: '/s', builder: (_, _) => const SlotsScreen(stationId: 'st1')),
           GoRoute(path: '/book/details', builder: (_, _) => const Text('details page')),
+          // A guest signs in before booking.
+          GoRoute(path: '/sign-in', builder: (_, s) => Text('sign-in page ${s.uri}')),
         ]);
 
     testWidgets('states are labelled in words, not only colour', (t) async {
       usePhone(t);
       await t.pumpWidget(harness(store: store, overrides: [retailRepositoryProvider.overrideWithValue(repo)], router: router()));
       await settle(t);
-      for (final label in ['Free', 'Full', 'Blocked', 'Unavailable']) {
+      for (final label in ['Available', 'Blocked', 'Selected']) {
         expect(find.text(label), findsWidgets, reason: label);
       }
-      // No point to pick: the station assigns one.
-      expect(find.textContaining('A free charging point is assigned'), findsOneWidget);
-      // Tapping a full time explains why instead of doing nothing.
-      await t.tap(find.bySemanticsLabel(RegExp(r', Full$')).first);
+      // Start times are grouped by part of the day, each saying how many
+      // times are available.
+      expect(find.textContaining(RegExp(r'^\d+ slots$')), findsWidgets);
+      // Tapping a blocked time explains why instead of doing nothing.
+      await tapVisible(t, find.bySemanticsLabel(RegExp(r', Blocked$')).first);
       await t.pump();
-      expect(find.textContaining('Every charging point is booked at this time'), findsOneWidget);
+      expect(find.byType(SnackBar), findsOneWidget);
     });
 
     testWidgets('choosing a free time saves the draft and continues', (t) async {
       usePhone(t);
       await t.pumpWidget(harness(store: store, overrides: [retailRepositoryProvider.overrideWithValue(repo)], router: router()));
       await settle(t);
-      expect(find.text('Continue'), findsNothing);
-      await t.tap(find.bySemanticsLabel(RegExp(r', 1 of 1 free$')).first);
+      // Book Slot stays disabled until a time is picked.
+      expect(t.widget<FilledButton>(find.byKey(const ValueKey('book-slot'))).onPressed, isNull);
+      // The arrival rule shows only once a time is chosen.
+      expect(find.textContaining('Reach the station by'), findsNothing);
+      await tapVisible(t, find.bySemanticsLabel(RegExp(r', Available$')).first);
       await t.pump();
       // Only the chosen start is marked, and it says when the booking ends.
-      expect(find.textContaining('Until '), findsOneWidget);
-      expect(find.text('Selected'), findsNothing);
-      await t.tap(find.text('Continue'));
+      expect(find.bySemanticsLabel(RegExp(r'Until ')), findsOneWidget);
+      expect(find.text('Selected'), findsOneWidget); // the legend only
+      expect(find.textContaining('Reach the station by'), findsOneWidget);
+      expect(find.textContaining('Book Slot ('), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('book-slot')));
       await settle(t);
-      expect(find.text('details page'), findsOneWidget);
+      expect(find.text('sign-in page /sign-in?for=booking'), findsOneWidget);
       final draft = BookingDraft.fromJson(store.draft()!);
       expect(draft.connector, isNull);
-      expect(draft.start, from.add(const Duration(minutes: 60)));
+      expect(draft.start.isAfter(from), isTrue);
       expect(draft.displayedFeePaise, 1200);
     });
   });

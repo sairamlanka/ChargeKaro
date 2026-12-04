@@ -123,7 +123,7 @@ describe('QR codes', () => {
   test('cancelling a booking revokes its QR; cancelled bookings get no new QR', async () => {
     const s = await setup();
     const qr = await qrFor(s.customer, s.booking.id);
-    await rpc(s.customer.id, 'cancel_booking', [s.booking.id, 'Changed plans']);
+    await rpc(s.manager.id, 'cancel_booking', [s.booking.id, 'Changed plans']);
     assert.equal((await rpc(s.staff.id, 'verify_booking_qr', [s.stationId, qr])).code, 'booking_cancelled');
     await rejectsWith(rpc(s.customer.id, 'get_my_booking_qr', [s.booking.id]), { status: 409, code: 'qr_not_available' });
   });
@@ -304,7 +304,7 @@ describe('offline sync', () => {
 
   test('conflicts are rejected, never silently applied', async () => {
     const cancelled = await setup();
-    await rpc(cancelled.customer.id, 'cancel_booking', [cancelled.booking.id, 'Plans changed']);
+    await rpc(cancelled.manager.id, 'cancel_booking', [cancelled.booking.id, 'Plans changed']);
     const byOther = await setup();
     await manual(byOther.manager, byOther);
     const otherStation = await setup();
@@ -374,11 +374,15 @@ describe('privacy and table access', () => {
 
   test('station lists mask customers until arrival; staff see only their own log entries', async () => {
     const s = await setup();
-    const list = await rpc(s.staff.id, 'get_station_bookings', [s.stationId, ist(-1, 0).toISOString(), ist(2, 0).toISOString()]);
+    const range = [s.stationId, ist(-1, 0).toISOString(), ist(2, 0).toISOString()];
+    const staffList = await rpc(s.staff.id, 'get_station_bookings', range);
+    assert.equal(staffList.find((b) => b.id === s.booking.id), undefined, 'staff see bookings only after check-in');
+    const list = await rpc(s.manager.id, 'get_station_bookings', range);
     const before = list.find((b) => b.id === s.booking.id);
     assert.equal(before.customer_display_name, null);
     assert.equal(before.vehicle_label, null);
     await manual(s.manager, s);
+    assert.ok((await rpc(s.staff.id, 'get_station_bookings', range)).some((b) => b.id === s.booking.id));
     const after = await rpc(s.staff.id, 'get_station_booking', [s.booking.id]);
     assert.equal(after.customer_display_name, 'Customer Tester');
     assert.equal((await rpc(s.staff.id, 'get_checkin_history', [s.stationId])).length, 0, 'pump boy sees only own entries');

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:shared_data/shared_data.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:shared_ui/shared_ui.dart';
@@ -17,14 +18,17 @@ final _changeRequestsProvider = FutureProvider.autoDispose<List<Map<String, dyna
 );
 
 class StationsPage extends ConsumerStatefulWidget {
-  const StationsPage({super.key});
+  const StationsPage({super.key, this.initialStatus});
+
+  /// Status filter to open with, e.g. from a dashboard tile.
+  final StationStatus? initialStatus;
 
   @override
   ConsumerState<StationsPage> createState() => _StationsPageState();
 }
 
 class _StationsPageState extends ConsumerState<StationsPage> {
-  StationStatus? _status;
+  late StationStatus? _status = widget.initialStatus;
   String _search = '';
 
   @override
@@ -40,6 +44,13 @@ class _StationsPageState extends ConsumerState<StationsPage> {
     return PageFrame(
       title: 'Stations',
       actions: [
+        if (can(ref, PlatformPermission.bookingsReadAll))
+          OutlinedButton.icon(
+            key: const Key('all-bookings'),
+            onPressed: () => context.go('/bookings'),
+            icon: const Icon(Icons.event_note_rounded),
+            label: const Text('Find a booking'),
+          ),
         SizedBox(
           width: 240,
           child: TextField(
@@ -55,6 +66,11 @@ class _StationsPageState extends ConsumerState<StationsPage> {
             for (final s in StationStatus.values) DropdownMenuItem(value: s, child: Text(s.label)),
           ],
           onChanged: (v) => setState(() => _status = v),
+        ),
+        OutlinedButton.icon(
+          onPressed: () => context.go('/stations/points'),
+          icon: const Icon(Icons.electrical_services_rounded),
+          label: const Text('Charging points'),
         ),
         IconButton(tooltip: 'Refresh', onPressed: refresh, icon: const Icon(Icons.refresh)),
       ],
@@ -204,6 +220,8 @@ class _StationTile extends ConsumerWidget {
     }
 
     return ListTile(
+      key: ValueKey('station-tile-${s.id}'),
+      onTap: () => context.go('/stations/${s.id}'),
       title: Row(children: [
         Flexible(child: Text(s.name, overflow: TextOverflow.ellipsis)),
         const SizedBox(width: 8),

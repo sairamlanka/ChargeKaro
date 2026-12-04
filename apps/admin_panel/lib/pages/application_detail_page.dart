@@ -7,6 +7,7 @@ import 'package:shared_ui/shared_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../shell.dart';
+import 'connectors_page.dart';
 
 class _Review {
   const _Review(this.app, this.station, this.business, this.points, this.hours, this.checklist, this.documents, this.events);
@@ -76,9 +77,32 @@ class _ReviewBody extends ConsumerWidget {
     final s = r.station;
     final b = r.business;
     final wide = MediaQuery.sizeOf(context).width > 1200;
+    final connectorRequests = ref.watch(stationConnectorRequestsProvider(s.id)).value ?? const <ConnectorRequest>[];
+    final newConnectors = connectorRequests.where((c) => c.isPending).toList();
+    void refreshAll() {
+      ref.invalidate(stationConnectorRequestsProvider(s.id));
+      ref.invalidate(pendingConnectorRequestsProvider);
+      refresh();
+    }
+
     final left = Column(children: [
-      _Actions(r, refresh: refresh),
+      _Actions(r, refresh: refresh, connectorsWaiting: newConnectors.length),
       const SizedBox(height: 16),
+      if (newConnectors.isNotEmpty) ...[
+        SectionCard(
+          title: '⚠ New connector in this application',
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Text('Decide on the connector first, then the application. Rejecting asks the owner to change the point.'),
+            const SizedBox(height: 8),
+            for (final c in newConnectors)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: ConnectorRequestCard(request: c, onDecided: refreshAll, showStation: false),
+              ),
+          ]),
+        ),
+        const SizedBox(height: 16),
+      ],
       SectionCard(
         title: 'Business',
         trailing: b.isDemo ? const DemoBadge() : StatusChip.business(b.status),
@@ -125,7 +149,10 @@ class _ReviewBody extends ConsumerWidget {
               contentPadding: EdgeInsets.zero,
               title: Text('${p.code}${p.name == null ? '' : ' · ${p.name}'}'),
               subtitle: Text('${p.currentType.label} · ${p.maxPowerKw.toStringAsFixed(1)} kW · '
-                  '${p.connectors.map((c) => c.type.label).join(', ')}'),
+                  '${p.connectors.map((c) {
+                    final asked = c.type == ConnectorType.other ? connectorRequests.where((x) => x.chargingPointId == p.id).firstOrNull : null;
+                    return asked == null ? c.type.label : '${asked.label} (new connector, ${asked.status.label.toLowerCase()})';
+                  }).join(', ')}'),
               trailing: StatusChip.point(p.operationalStatus),
             ),
         ]),
@@ -156,9 +183,12 @@ class _ReviewBody extends ConsumerWidget {
 }
 
 class _Actions extends ConsumerWidget {
-  const _Actions(this.r, {required this.refresh});
+  const _Actions(this.r, {required this.refresh, this.connectorsWaiting = 0});
   final _Review r;
   final VoidCallback refresh;
+
+  /// New connectors still to decide: the application waits for them.
+  final int connectorsWaiting;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -182,6 +212,11 @@ class _Actions extends ConsumerWidget {
             padding: const EdgeInsets.only(bottom: 8),
             child: Text('Approval needs every required document approved. Outstanding: ${blocking.map((c) => c.name).join(', ')}.'),
           ),
+        if (a.status == ApplicationStatus.underReview && connectorsWaiting > 0)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text('Approve or reject the new connector below before approving the station.'),
+          ),
         Wrap(spacing: 8, runSpacing: 8, children: [
           if (a.status == ApplicationStatus.submitted)
             FilledButton.icon(
@@ -193,7 +228,7 @@ class _Actions extends ConsumerWidget {
             FilledButton.icon(
               icon: const Icon(Icons.check),
               label: const Text('Approve'),
-              onPressed: blocking.isNotEmpty
+              onPressed: blocking.isNotEmpty || connectorsWaiting > 0
                   ? null
                   : () async {
                       final note = await confirmWithReason(context,

@@ -13,6 +13,7 @@ import '../common/fallback.dart';
 import '../common/format.dart';
 import '../common/widgets.dart';
 import 'flow_widgets.dart';
+import 'reserve.dart';
 
 /// Re-checks the slot and the fee on the server for the current draft.
 final _slotCheckProvider = FutureProvider.autoDispose<SlotCheck?>((ref) async {
@@ -46,14 +47,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       if (terms != null) {
         await repo.recordConsents(version: terms.termsVersion, terms: d.termsAccepted, marketing: d.marketingOptIn).catchError((_) {});
       }
-      final b = await repo.createHold(
-        stationId: d.stationId,
-        connector: d.connector,
-        start: d.start,
-        end: d.end,
-        idempotencyKey: d.idempotencyKey,
-        vehicleLabel: d.vehicleLabel.isEmpty ? null : d.vehicleLabel,
-      );
+      final b = await holdForDraft(repo, d);
       flow.attachBooking(b.id);
       ref.invalidate(myBookingsProvider);
       if (!mounted) return;

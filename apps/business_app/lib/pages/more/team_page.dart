@@ -9,6 +9,7 @@ import 'package:shared_ui/shared_ui.dart';
 import 'package:shared_validation/shared_validation.dart';
 
 import '../../state.dart';
+import '../restaurant/restaurant_state.dart';
 
 /// Team by role (see supabase/migrations/20261103000200_team_requests.sql):
 /// * Owner: adds managers and staff directly (creates their login with a
@@ -24,7 +25,7 @@ final teamMembersProvider = FutureProvider.autoDispose<List<BusinessMember>>((re
 
 final teamRequestsProvider = FutureProvider.autoDispose<List<MemberRequest>>((ref) {
   final a = ref.watch(currentAccessProvider);
-  if (a == null || a.role == BusinessMemberRole.stationStaff) return const <MemberRequest>[];
+  if (a == null || a.role == BusinessMemberRole.stationStaff || a.role == BusinessMemberRole.mechanic) return const <MemberRequest>[];
   return ref.watch(teamRepositoryProvider).requests(a.businessId);
 });
 
@@ -42,6 +43,10 @@ class TeamPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final access = ref.watch(currentAccessProvider);
     final stations = ref.watch(stationsProvider).value ?? const <Station>[];
+    final garages = (access?.offersGarage ?? false) ? (ref.watch(garagesProvider).value ?? const <Garage>[]) : const <Garage>[];
+    final restaurants = (access?.offersRestaurant ?? false)
+        ? (ref.watch(restaurantsProvider).value ?? const <Restaurant>[]).where((r) => r.status != RestaurantStatus.deactivated).toList()
+        : const <Restaurant>[];
     final isOwner = access?.isOwner ?? false;
     final isManager = access?.role == BusinessMemberRole.stationManager;
     final members = ref.watch(teamMembersProvider);
@@ -76,7 +81,7 @@ class TeamPage extends ConsumerWidget {
                 final done = await showModalBottomSheet<bool>(
                   context: context,
                   isScrollControlled: true,
-                  builder: (_) => isOwner ? _AddMemberSheet(stations: mine) : _RequestStaffSheet(stations: mine),
+                  builder: (_) => isOwner ? _AddMemberSheet(stations: mine, garages: garages, restaurants: restaurants) : _RequestStaffSheet(stations: mine),
                 );
                 if (done == true) refresh();
               },
@@ -107,6 +112,8 @@ class TeamPage extends ConsumerWidget {
                 canRequestRemoval: isManager && m.role == BusinessMemberRole.stationStaff,
                 removalPending: requests.any((r) => r.pending && r.kind == MemberRequestKind.remove && r.memberId == m.id),
                 stations: stations,
+                garages: garages,
+                restaurants: restaurants,
                 onChanged: refresh,
               ),
             if (past.isNotEmpty)
@@ -131,6 +138,8 @@ class _MemberTile extends ConsumerWidget {
     required this.canRequestRemoval,
     required this.removalPending,
     required this.stations,
+    required this.garages,
+    required this.restaurants,
     required this.onChanged,
   });
 
@@ -140,11 +149,23 @@ class _MemberTile extends ConsumerWidget {
   final bool canRequestRemoval;
   final bool removalPending;
   final List<Station> stations;
+  final List<Garage> garages;
+  final List<Restaurant> restaurants;
   final VoidCallback onChanged;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final m = member;
+    String garageNames() {
+      final names = garages.where((g) => m.garageIds.contains(g.id)).map((g) => g.name).toList();
+      return names.isEmpty ? 'no garages' : names.join(', ');
+    }
+
+    String restaurantNames() {
+      final names = restaurants.where((r) => m.restaurantIds.contains(r.id)).map((r) => r.name).toList();
+      return names.isEmpty ? 'no restaurants' : names.join(', ');
+    }
+
     final me = ref.watch(currentAccessProvider)?.memberId == m.id;
     return ListTile(
       leading: CircleAvatar(child: Text(m.displayName.characters.first.toUpperCase())),
@@ -152,7 +173,12 @@ class _MemberTile extends ConsumerWidget {
       subtitle: Text([
         if (m.email != null && m.email != m.displayName) m.email!,
         m.role.label,
-        if (m.role != BusinessMemberRole.owner) stationNames(m.stationIds),
+        if (m.role == BusinessMemberRole.mechanic)
+          garageNames()
+        else if (m.role == BusinessMemberRole.restaurantStaff)
+          restaurantNames()
+        else if (m.role != BusinessMemberRole.owner)
+          stationNames(m.stationIds),
       ].join(' · ')),
       isThreeLine: m.role != BusinessMemberRole.owner,
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -163,7 +189,7 @@ class _MemberTile extends ConsumerWidget {
             icon: const Icon(Icons.edit_outlined),
             onPressed: () async {
               final done = await showModalBottomSheet<bool>(
-                  context: context, isScrollControlled: true, builder: (_) => _EditMemberSheet(stations: stations, member: m));
+                  context: context, isScrollControlled: true, builder: (_) => _EditMemberSheet(stations: stations, garages: garages, restaurants: restaurants, member: m));
               if (done == true) onChanged();
             },
           ),
@@ -411,7 +437,11 @@ class _TempPasswordDialogState extends State<_TempPasswordDialog> {
       );
 }
 
-Set<BusinessPermission> defaultPermissions(BusinessMemberRole r) => r == BusinessMemberRole.stationManager
+Set<BusinessPermission> defaultPermissions(BusinessMemberRole r) => r == BusinessMemberRole.mechanic
+    ? {BusinessPermission.assistRespond}
+    : r == BusinessMemberRole.restaurantStaff
+    ? {BusinessPermission.foodOrders, BusinessPermission.menuStock}
+    : r == BusinessMemberRole.stationManager
     ? {
         BusinessPermission.stationEdit, BusinessPermission.availabilityEdit, BusinessPermission.pointsManage, BusinessPermission.pointsStatus,
         BusinessPermission.bookingsView, BusinessPermission.bookingsCheckin, BusinessPermission.bookingsManage,
@@ -419,12 +449,29 @@ Set<BusinessPermission> defaultPermissions(BusinessMemberRole r) => r == Busines
       }
     : {BusinessPermission.bookingsView, BusinessPermission.bookingsCheckin, BusinessPermission.pointsStatus, BusinessPermission.maintenanceReport};
 
-/// Permissions staff can never hold (database constraint business_members_staff_limits).
-const _staffForbidden = {BusinessPermission.documentsManage, BusinessPermission.availabilityEdit, BusinessPermission.stationEdit};
+/// Permissions a role can be given (database constraints on business_members).
+Iterable<BusinessPermission> _allowedPermissions(BusinessMemberRole role) => switch (role) {
+      BusinessMemberRole.mechanic => const [BusinessPermission.assistRespond, BusinessPermission.assistManage],
+      // Restaurant staff handle orders and stock only: never prices, menu or payouts.
+      BusinessMemberRole.restaurantStaff => const [BusinessPermission.foodOrders, BusinessPermission.menuStock],
+      // Station staff are read-only: view bookings and check customers in.
+      BusinessMemberRole.stationStaff => BusinessPermission.staffCeiling,
+      _ => BusinessPermission.stationPermissions,
+    };
+
+/// What a member's permissions are trimmed to before saving.
+Set<BusinessPermission> _cleanPermissions(BusinessMemberRole role, Set<BusinessPermission> perms) =>
+    perms.intersection(_allowedPermissions(role).toSet());
 
 class _RoleStationsPermissions extends StatelessWidget {
   const _RoleStationsPermissions({
     required this.stations,
+    required this.garages,
+    required this.selectedGarages,
+    required this.onGarages,
+    this.restaurants = const [],
+    this.selectedRestaurants = const {},
+    this.onRestaurants,
     required this.role,
     required this.selected,
     required this.perms,
@@ -434,6 +481,12 @@ class _RoleStationsPermissions extends StatelessWidget {
   });
 
   final List<Station> stations;
+  final List<Garage> garages;
+  final Set<String> selectedGarages;
+  final ValueChanged<Set<String>> onGarages;
+  final List<Restaurant> restaurants;
+  final Set<String> selectedRestaurants;
+  final ValueChanged<Set<String>>? onRestaurants;
   final BusinessMemberRole role;
   final Set<String> selected;
   final Set<BusinessPermission> perms;
@@ -447,36 +500,65 @@ class _RoleStationsPermissions extends StatelessWidget {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const SizedBox(height: 12),
       SegmentedButton<BusinessMemberRole>(
-        segments: const [
-          ButtonSegment(value: BusinessMemberRole.stationManager, label: Text('Manager')),
-          ButtonSegment(value: BusinessMemberRole.stationStaff, label: Text('Staff')),
+        segments: [
+          if (stations.isNotEmpty || (role != BusinessMemberRole.mechanic && role != BusinessMemberRole.restaurantStaff)) ...const [
+            ButtonSegment(value: BusinessMemberRole.stationManager, label: Text('Manager')),
+            ButtonSegment(value: BusinessMemberRole.stationStaff, label: Text('Staff')),
+          ],
+          if (garages.isNotEmpty || role == BusinessMemberRole.mechanic)
+            const ButtonSegment(value: BusinessMemberRole.mechanic, label: Text('Mechanic')),
+          if (restaurants.isNotEmpty || role == BusinessMemberRole.restaurantStaff)
+            const ButtonSegment(value: BusinessMemberRole.restaurantStaff, label: Text('Restaurant')),
         ],
         selected: {role},
         onSelectionChanged: (s) => onRole(s.first),
       ),
       const SizedBox(height: 4),
       Text(
-        role == BusinessMemberRole.stationManager
-            ? 'Managers run their stations and can ask you to add or remove staff.'
-            : 'Staff see bookings and check customers in at their stations.',
+        switch (role) {
+          BusinessMemberRole.stationManager => 'Managers run their stations and can ask you to add or remove staff.',
+          BusinessMemberRole.mechanic => 'Mechanics receive and handle roadside requests for their garages.',
+          BusinessMemberRole.restaurantStaff =>
+            'Restaurant staff accept and prepare food orders and mark items out of stock. They never see prices to edit, payouts or the team.',
+          _ => 'Staff see bookings and check customers in at their stations.',
+        },
         style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant),
       ),
       const SizedBox(height: 12),
-      Text('Stations', style: t.textTheme.titleSmall),
-      for (final s in stations)
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          value: selected.contains(s.id),
-          title: Text(s.name),
-          onChanged: (v) => onStations(v == true ? {...selected, s.id} : ({...selected}..remove(s.id))),
-        ),
+      if (role == BusinessMemberRole.restaurantStaff) ...[
+        Text('Restaurants', style: t.textTheme.titleSmall),
+        for (final r in restaurants)
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: selectedRestaurants.contains(r.id),
+            title: Text(r.name),
+            onChanged: (v) => onRestaurants?.call(v == true ? {...selectedRestaurants, r.id} : ({...selectedRestaurants}..remove(r.id))),
+          ),
+      ] else if (role == BusinessMemberRole.mechanic) ...[
+        Text('Garages', style: t.textTheme.titleSmall),
+        for (final g in garages)
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: selectedGarages.contains(g.id),
+            title: Text(g.name),
+            onChanged: (v) => onGarages(v == true ? {...selectedGarages, g.id} : ({...selectedGarages}..remove(g.id))),
+          ),
+      ] else ...[
+        Text('Stations', style: t.textTheme.titleSmall),
+        for (final s in stations)
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: selected.contains(s.id),
+            title: Text(s.name),
+            onChanged: (v) => onStations(v == true ? {...selected, s.id} : ({...selected}..remove(s.id))),
+          ),
+      ],
       ExpansionTile(
         tilePadding: EdgeInsets.zero,
         title: Text('Permissions', style: t.textTheme.titleSmall),
         subtitle: const Text('Defaults suit most teams'),
         children: [
-          for (final p in BusinessPermission.values)
-            if (!(role == BusinessMemberRole.stationStaff && _staffForbidden.contains(p)))
+          for (final p in _allowedPermissions(role))
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
@@ -491,8 +573,10 @@ class _RoleStationsPermissions extends StatelessWidget {
 }
 
 class _AddMemberSheet extends ConsumerStatefulWidget {
-  const _AddMemberSheet({required this.stations});
+  const _AddMemberSheet({required this.stations, required this.garages, this.restaurants = const []});
   final List<Station> stations;
+  final List<Garage> garages;
+  final List<Restaurant> restaurants;
 
   @override
   ConsumerState<_AddMemberSheet> createState() => _AddMemberSheetState();
@@ -504,9 +588,19 @@ class _AddMemberSheetState extends ConsumerState<_AddMemberSheet> {
   final _email = TextEditingController();
   final _phone = TextEditingController();
   final _password = TextEditingController(text: generateTempPassword());
-  BusinessMemberRole _role = BusinessMemberRole.stationStaff;
+  late BusinessMemberRole _role = widget.stations.isEmpty && widget.garages.isNotEmpty
+      ? BusinessMemberRole.mechanic
+      : widget.stations.isEmpty && widget.restaurants.isNotEmpty
+          ? BusinessMemberRole.restaurantStaff
+          : BusinessMemberRole.stationStaff;
+  late Set<String> _restaurants = widget.restaurants.length == 1 ? {widget.restaurants.first.id} : {};
   Set<String> _stations = {};
-  Set<BusinessPermission> _perms = defaultPermissions(BusinessMemberRole.stationStaff);
+  late Set<String> _garages = widget.garages.length == 1 ? {widget.garages.first.id} : {};
+  late Set<BusinessPermission> _perms = defaultPermissions(_role);
+
+  bool get _mechanic => _role == BusinessMemberRole.mechanic;
+  bool get _cook => _role == BusinessMemberRole.restaurantStaff;
+  bool get _placesPicked => _cook ? _restaurants.isNotEmpty : (_mechanic ? _garages.isNotEmpty : _stations.isNotEmpty);
 
   @override
   void dispose() {
@@ -553,6 +647,12 @@ class _AddMemberSheetState extends ConsumerState<_AddMemberSheet> {
               _TempPasswordField(controller: _password),
               _RoleStationsPermissions(
                 stations: widget.stations,
+                garages: widget.garages,
+                selectedGarages: _garages,
+                onGarages: (g) => setState(() => _garages = g),
+                restaurants: widget.restaurants,
+                selectedRestaurants: _restaurants,
+                onRestaurants: (r) => setState(() => _restaurants = r),
                 role: _role,
                 selected: _stations,
                 perms: _perms,
@@ -565,7 +665,7 @@ class _AddMemberSheetState extends ConsumerState<_AddMemberSheet> {
               ),
               const SizedBox(height: 12),
               FilledButton(
-                onPressed: _stations.isEmpty
+                onPressed: !_placesPicked
                     ? null
                     : () async {
                         if (!_form.currentState!.validate()) return;
@@ -578,8 +678,10 @@ class _AddMemberSheetState extends ConsumerState<_AddMemberSheet> {
                                 fullName: _name.text,
                                 phone: Validators.normalizePhone(_phone.text),
                                 role: _role,
-                                permissions: _perms,
-                                stationIds: _stations.toList(),
+                                permissions: _cleanPermissions(_role, _perms),
+                                stationIds: _mechanic || _cook ? const [] : _stations.toList(),
+                                garageIds: _mechanic ? _garages.toList() : const [],
+                                restaurantIds: _cook ? _restaurants.toList() : const [],
                                 tempPassword: _password.text,
                               );
                         });
@@ -588,7 +690,9 @@ class _AddMemberSheetState extends ConsumerState<_AddMemberSheet> {
                             email: _email.text.trim().toLowerCase(), password: _password.text, loginCreated: created?.loginCreated ?? false);
                         if (context.mounted) Navigator.pop(context, true);
                       },
-                child: Text(_stations.isEmpty ? 'Pick at least one station' : 'Add member'),
+                child: Text(!_placesPicked
+                    ? (_cook ? 'Pick at least one restaurant' : (_mechanic ? 'Pick at least one garage' : 'Pick at least one station'))
+                    : 'Add member'),
               ),
             ]),
           ),
@@ -597,8 +701,10 @@ class _AddMemberSheetState extends ConsumerState<_AddMemberSheet> {
 }
 
 class _EditMemberSheet extends ConsumerStatefulWidget {
-  const _EditMemberSheet({required this.stations, required this.member});
+  const _EditMemberSheet({required this.stations, required this.garages, this.restaurants = const [], required this.member});
   final List<Station> stations;
+  final List<Garage> garages;
+  final List<Restaurant> restaurants;
   final BusinessMember member;
 
   @override
@@ -608,7 +714,12 @@ class _EditMemberSheet extends ConsumerStatefulWidget {
 class _EditMemberSheetState extends ConsumerState<_EditMemberSheet> {
   late BusinessMemberRole _role = widget.member.role;
   late Set<String> _stations = {...widget.member.stationIds};
+  late Set<String> _garages = {...widget.member.garageIds};
+  late Set<String> _restaurants = {...widget.member.restaurantIds};
   late Set<BusinessPermission> _perms = widget.member.permissions;
+
+  bool get _mechanic => _role == BusinessMemberRole.mechanic;
+  bool get _cook => _role == BusinessMemberRole.restaurantStaff;
 
   @override
   Widget build(BuildContext context) => DraggableScrollableSheet(
@@ -618,6 +729,12 @@ class _EditMemberSheetState extends ConsumerState<_EditMemberSheet> {
           Text('Edit ${widget.member.displayName}', style: Theme.of(context).textTheme.titleLarge),
           _RoleStationsPermissions(
             stations: widget.stations,
+            garages: widget.garages,
+            selectedGarages: _garages,
+            onGarages: (g) => setState(() => _garages = g),
+            restaurants: widget.restaurants,
+            selectedRestaurants: _restaurants,
+            onRestaurants: (r) => setState(() => _restaurants = r),
             role: _role,
             selected: _stations,
             perms: _perms,
@@ -630,13 +747,27 @@ class _EditMemberSheetState extends ConsumerState<_EditMemberSheet> {
           ),
           const SizedBox(height: 12),
           FilledButton(
-            onPressed: _stations.isEmpty
+            onPressed: (_cook ? _restaurants.isEmpty : (_mechanic ? _garages.isEmpty : _stations.isEmpty))
                 ? null
                 : () async {
-                    final perms = _role == BusinessMemberRole.stationStaff ? _perms.difference(_staffForbidden) : _perms;
+                    final perms = _cleanPermissions(_role, _perms);
+                    final hasGarages = ref.read(currentAccessProvider)?.offersGarage ?? false;
+                    final hasRestaurants = ref.read(currentAccessProvider)?.offersRestaurant ?? false;
                     final ok = await runAction(
                       context,
-                      () => ref.read(teamRepositoryProvider).update(widget.member.id, _role, permissions: perms, stationIds: _stations.toList()),
+                      () async {
+                        await ref
+                            .read(teamRepositoryProvider)
+                            .update(widget.member.id, _role, permissions: perms, stationIds: _mechanic || _cook ? const [] : _stations.toList());
+                        if (hasGarages) {
+                          await ref.read(assistanceRepositoryProvider).setMemberGarages(widget.member.id, _mechanic ? _garages.toList() : const []);
+                        }
+                        if (hasRestaurants) {
+                          await ref
+                              .read(restaurantRepositoryProvider)
+                              .setMemberRestaurants(widget.member.id, _cook ? _restaurants.toList() : const []);
+                        }
+                      },
                       success: 'Member updated.',
                     );
                     if (ok && context.mounted) Navigator.pop(context, true);

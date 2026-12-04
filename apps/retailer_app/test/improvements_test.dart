@@ -32,7 +32,7 @@ void main() {
   test('theme and text size are remembered', () async {
     final store = await LocalStore.memory();
     final c = await container(store);
-    expect(c.read(appearanceProvider).themeMode, ThemeMode.system);
+    expect(c.read(appearanceProvider).themeMode, ThemeMode.light);
     await c.read(appearanceProvider.notifier).setThemeMode(ThemeMode.dark);
     await c.read(appearanceProvider.notifier).setTextScale(1.3);
     final again = (await container(store)).read(appearanceProvider);

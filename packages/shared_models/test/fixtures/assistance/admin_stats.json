@@ -1,0 +1,16 @@
+{
+  "open": 18,
+  "total": 24,
+  "expired": 1,
+  "completed": 2,
+  "searching": 8,
+  "avg_rating": 5,
+  "accepted_share": 29.2,
+  "garages_active": 95,
+  "garages_online": 77,
+  "garages_pending": 0,
+  "avg_accept_seconds": 0,
+  "cancelled_by_admin": 1,
+  "garage_cancellations": 1,
+  "cancelled_by_customer": 2
+}

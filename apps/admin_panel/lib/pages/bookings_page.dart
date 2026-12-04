@@ -12,14 +12,18 @@ enum _Period {
   all('All time'),
   today('Today'),
   week('Last 7 days'),
-  month('Last 30 days');
+  month('Last 30 days'),
+
+  /// Dates passed in from the dashboard (see BookingsPage.from / to).
+  custom('Dashboard dates');
 
   const _Period(this.label);
   final String label;
 
-  /// [from, to) in UTC, using IST calendar days. Null for all time.
+  /// [from, to) in UTC, using IST calendar days. Null for all time (and for
+  /// custom, whose dates live on the page).
   ({DateTime from, DateTime to})? range() {
-    if (this == all) return null;
+    if (this == all || this == custom) return null;
     final ist = Fmt.toIst(DateTime.now());
     final tomorrow = Fmt.fromIst(ist.year, ist.month, ist.day).add(const Duration(days: 1));
     final days = switch (this) { today => 1, week => 7, _ => 30 };
@@ -28,16 +32,18 @@ enum _Period {
 }
 
 typedef _Args = ({
+  String? stationId,
   String reference,
   BookingStatus? status,
   BookingPaymentStatus? payment,
   CheckinFilter? checkin,
-  _Period period,
+  ({DateTime from, DateTime to})? range,
 });
 
 final _bookingsProvider = FutureProvider.autoDispose.family<List<Booking>, _Args>((ref, a) {
-  final r = a.period.range();
+  final r = a.range;
   return ref.watch(bookingRepositoryProvider).search(
+        stationId: a.stationId,
         reference: a.reference,
         status: a.status,
         paymentStatus: a.payment,
@@ -51,12 +57,22 @@ final _bookingsProvider = FutureProvider.autoDispose.family<List<Booking>, _Args
 /// Counts ignore the reference search and the check-in filter, so both
 /// numbers stay visible while one of them is selected.
 final _statsProvider = FutureProvider.autoDispose.family<CheckinStats, _Args>((ref, a) {
-  final r = a.period.range();
-  return ref.watch(bookingRepositoryProvider).checkinStats(status: a.status, paymentStatus: a.payment, from: r?.from, to: r?.to);
+  final r = a.range;
+  return ref.watch(bookingRepositoryProvider).checkinStats(stationId: a.stationId, status: a.status, paymentStatus: a.payment, from: r?.from, to: r?.to);
 });
 
 class BookingsPage extends ConsumerStatefulWidget {
-  const BookingsPage({super.key});
+  const BookingsPage({super.key, this.stationId, this.initialStatus, this.from, this.to});
+
+  /// Only this station's bookings (the Bookings tab of a station's page).
+  final String? stationId;
+
+  /// Filters to open with, e.g. from a dashboard tile.
+  final BookingStatus? initialStatus;
+
+  /// IST calendar dates, both inclusive, matching the dashboard range.
+  final DateTime? from;
+  final DateTime? to;
 
   @override
   ConsumerState<BookingsPage> createState() => _BookingsPageState();
@@ -64,15 +80,26 @@ class BookingsPage extends ConsumerStatefulWidget {
 
 class _BookingsPageState extends ConsumerState<BookingsPage> {
   String _reference = '';
-  BookingStatus? _status;
+  late BookingStatus? _status = widget.initialStatus;
   BookingPaymentStatus? _payment;
   CheckinFilter? _checkin;
-  _Period _period = _Period.all;
+  late _Period _period = _custom == null ? _Period.all : _Period.custom;
+
+  /// Slot window for the dashboard dates: IST midnight of [from] to IST
+  /// midnight after [to], the same rule the dashboard counts with.
+  late final ({DateTime from, DateTime to})? _custom = widget.from == null || widget.to == null
+      ? null
+      : (
+          from: Fmt.fromIst(widget.from!.year, widget.from!.month, widget.from!.day),
+          to: Fmt.fromIst(widget.to!.year, widget.to!.month, widget.to!.day).add(const Duration(days: 1)),
+        );
 
   @override
   Widget build(BuildContext context) {
-    final args = (reference: _reference, status: _status, payment: _payment, checkin: _checkin, period: _period);
-    final statsArgs = (reference: '', status: _status, payment: _payment, checkin: null, period: _period);
+    final range = _period == _Period.custom ? _custom : _period.range();
+    final station = widget.stationId;
+    final args = (stationId: station, reference: _reference, status: _status, payment: _payment, checkin: _checkin, range: range);
+    final statsArgs = (stationId: station, reference: '', status: _status, payment: _payment, checkin: null, range: range);
     final data = ref.watch(_bookingsProvider(args));
     final stats = ref.watch(_statsProvider(statsArgs));
     void refresh() {
@@ -81,7 +108,7 @@ class _BookingsPageState extends ConsumerState<BookingsPage> {
     }
 
     return PageFrame(
-      title: 'Bookings',
+      title: station == null ? 'All bookings' : 'Bookings',
       scroll: false,
       actions: [
         SizedBox(
@@ -93,7 +120,16 @@ class _BookingsPageState extends ConsumerState<BookingsPage> {
         ),
         DropdownButton<_Period>(
           value: _period,
-          items: [for (final p in _Period.values) DropdownMenuItem(value: p, child: Text(p.label))],
+          items: [
+            for (final p in _Period.values)
+              if (p != _Period.custom || _custom != null)
+                DropdownMenuItem(
+                  value: p,
+                  child: Text(p == _Period.custom
+                      ? '${Fmt.dateOnly(widget.from!)} – ${Fmt.dateOnly(widget.to!)}'
+                      : p.label),
+                ),
+          ],
           onChanged: (v) => setState(() => _period = v ?? _Period.all),
         ),
         DropdownButton<CheckinFilter?>(
@@ -146,7 +182,9 @@ class _BookingsPageState extends ConsumerState<BookingsPage> {
                   itemBuilder: (context, i) {
                     final b = value[i];
                     return ListTile(
-                      title: Text('${b.reference} · ${b.stationName ?? ''} ${b.chargingPointCode ?? ''}'),
+                      title: Text(station == null
+                          ? '${b.reference} · ${b.stationName ?? ''} ${b.chargingPointCode ?? ''}'
+                          : '${b.reference} · ${b.chargingPointCode ?? ''}'),
                       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                         Text([
                           '${Fmt.slot(b.startAt, b.endAt)} · fee ${b.bookingFee.format()}',

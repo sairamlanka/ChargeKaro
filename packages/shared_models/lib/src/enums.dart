@@ -18,9 +18,11 @@ T _parse<T extends WireEnum>(List<T> values, String? wire, T fallback) {
 }
 
 enum PlatformRole with WireEnum {
+  platformAdmin('platform_admin', 'Platform admin'),
   superAdmin('super_admin', 'Super admin'),
   admin('admin', 'Admin'),
-  complianceReviewer('compliance_reviewer', 'Compliance reviewer');
+  complianceReviewer('compliance_reviewer', 'Compliance reviewer'),
+  customerSupport('customer_support', 'Customer support');
 
   const PlatformRole(this.wire, this.label);
   @override
@@ -39,7 +41,9 @@ enum PlatformRole with WireEnum {
 enum BusinessMemberRole with WireEnum {
   owner('owner', 'Owner'),
   stationManager('station_manager', 'Station manager'),
-  stationStaff('station_staff', 'Station staff');
+  stationStaff('station_staff', 'Station staff'),
+  mechanic('mechanic', 'Mechanic'),
+  restaurantStaff('restaurant_staff', 'Restaurant staff');
 
   const BusinessMemberRole(this.wire, this.label);
   @override
@@ -63,9 +67,27 @@ enum BusinessPermission with WireEnum {
   maintenanceReport('maintenance.report', 'Report faults'),
   maintenanceManage('maintenance.manage', 'Resolve faults'),
   documentsManage('documents.manage', 'Manage compliance documents'),
-  reportsView('reports.view', 'View reports');
+  reportsView('reports.view', 'View reports'),
+  garageEdit('garage.edit', 'Edit garage details and documents'),
+  assistRespond('assist.respond', 'Accept and work on roadside requests'),
+  assistManage('assist.manage', 'Manage roadside jobs'),
+  restaurantEdit('restaurant.edit', 'Edit restaurant details and menu'),
+  foodOrders('food.orders', 'Accept and prepare food orders'),
+  menuStock('menu.stock', 'Mark menu items out of stock');
 
   const BusinessPermission(this.wire, this.label);
+
+  /// Permissions that apply to garages rather than charging stations.
+  static const garagePermissions = {garageEdit, assistRespond, assistManage};
+
+  /// Permissions that apply to restaurants.
+  static const restaurantPermissions = {restaurantEdit, foodOrders, menuStock};
+  static Iterable<BusinessPermission> get stationPermissions =>
+      values.where((p) => !garagePermissions.contains(p) && !restaurantPermissions.contains(p));
+
+  /// Station staff are read-only: they can only see bookings and check
+  /// customers in (QR or manual). The database enforces the same limit.
+  static const staffCeiling = {bookingsView, bookingsCheckin};
   @override
   final String wire;
   @override
@@ -200,25 +222,57 @@ enum CurrentType with WireEnum {
   static CurrentType parse(String? wire) => _parse(values, wire, ac);
 }
 
-enum ConnectorType with WireEnum {
-  ccs2('ccs2', 'CCS2'),
-  chademo('chademo', 'CHAdeMO'),
-  type2Ac('type2_ac', 'Type 2 (AC)'),
-  type1Ac('type1_ac', 'Type 1 (AC)'),
-  gbT('gb_t', 'GB/T'),
-  bharatAc001('bharat_ac001', 'Bharat AC-001'),
-  bharatDc001('bharat_dc001', 'Bharat DC-001'),
-  type6Lev('type6_lev', 'Type 6 (LEV)'),
-  threePinSocket('three_pin_socket', '3-pin socket'),
-  other('other', 'Other');
-
-  const ConnectorType(this.wire, this.label);
-  @override
+/// A plug type. The built-in ones are constants; staff can approve new ones,
+/// which arrive from the `connector_catalog` table at run time. [parse]
+/// always hands back one shared instance per wire value, so identity and
+/// `==` agree and sets of connectors keep working.
+class ConnectorType {
+  const ConnectorType._(this.wire, this._label);
   final String wire;
-  @override
-  final String label;
+  final String _label;
 
-  static ConnectorType parse(String? wire) => _parse(values, wire, other);
+  /// The display name, as staff last named it in the connector list.
+  String get label => _labels[wire] ?? _label;
+
+  static const ccs2 = ConnectorType._('ccs2', 'CCS2');
+  static const chademo = ConnectorType._('chademo', 'CHAdeMO');
+  static const type2Ac = ConnectorType._('type2_ac', 'Type 2 (AC)');
+  static const type1Ac = ConnectorType._('type1_ac', 'Type 1 (AC)');
+  static const gbT = ConnectorType._('gb_t', 'GB/T');
+  static const bharatAc001 = ConnectorType._('bharat_ac001', 'Bharat AC-001');
+  static const bharatDc001 = ConnectorType._('bharat_dc001', 'Bharat DC-001');
+  static const type6Lev = ConnectorType._('type6_lev', 'Type 6 (LEV)');
+  static const threePinSocket = ConnectorType._('three_pin_socket', '3-pin socket');
+  static const other = ConnectorType._('other', 'Other');
+
+  static const builtIn = [ccs2, chademo, type2Ac, type1Ac, gbT, bharatAc001, bharatDc001, type6Lev, threePinSocket, other];
+  static final Map<String, ConnectorType> _custom = {};
+  static final Map<String, String> _labels = {};
+
+  /// Built-in connectors followed by approved ones learned from the catalog.
+  static List<ConnectorType> get values => [...builtIn, ..._custom.values];
+
+  static ConnectorType parse(String? wire) {
+    if (wire == null || wire.isEmpty) return other;
+    for (final v in builtIn) {
+      if (v.wire == wire) return v;
+    }
+    return _custom.putIfAbsent(wire, () => ConnectorType._(wire, _humanize(wire)));
+  }
+
+  /// Teaches the app the catalog's names, including newly approved plugs.
+  static void register(String wire, String label) {
+    final t = parse(wire);
+    if (label.trim().isNotEmpty) _labels[t.wire] = label.trim();
+  }
+
+  static String _humanize(String wire) {
+    final words = wire.replaceFirst(RegExp(r'^plug_'), '').split('_').where((w) => w.isNotEmpty);
+    return words.map((w) => w[0].toUpperCase() + w.substring(1)).join(' ');
+  }
+
+  @override
+  String toString() => 'ConnectorType($wire)';
 }
 
 /// Hardware operational status. "Booked" is not a value here: reservations
@@ -438,6 +492,8 @@ enum NotificationCategory with WireEnum {
   maintenance('maintenance', 'Maintenance'),
   station('station', 'Stations'),
   announcement('announcement', 'Announcements'),
+  assistance('assistance', 'Roadside assistance'),
+  support('support', 'Customer support'),
   system('system', 'System');
 
   const NotificationCategory(this.wire, this.label);

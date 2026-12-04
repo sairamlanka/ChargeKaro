@@ -8,6 +8,7 @@ import '../../data/models.dart';
 import '../../l10n/l10n.dart';
 import '../../state/booking_flow.dart';
 import '../../state/providers.dart';
+import '../common/fallback.dart';
 import '../common/widgets.dart';
 import 'flow_widgets.dart';
 import 'phone_verification.dart';
@@ -32,11 +33,14 @@ class DetailsScreen extends ConsumerStatefulWidget {
 class _DetailsScreenState extends ConsumerState<DetailsScreen> {
   final _form = GlobalKey<FormState>();
   late final TextEditingController _name;
+  /// The number verified for this account on this screen or before.
+  String? _verifiedPhone;
   late final TextEditingController _phone;
   late final TextEditingController _email;
   late final TextEditingController _vehicle;
   bool _terms = false;
   bool _marketing = false;
+  bool _whatsapp = false;
   bool _showTermsError = false;
 
   @override
@@ -48,10 +52,17 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen> {
     final sessionPhone = repo.sessionPhone;
     _name = TextEditingController(text: d?.fullName.isNotEmpty == true ? d!.fullName : (profile?.fullName ?? ''));
     _phone = TextEditingController(text: sessionPhone ?? d?.phone ?? '');
-    _email = TextEditingController(text: d?.email.isNotEmpty == true ? d!.email : (profile?.contactEmail ?? ''));
+    if (repo.sessionPhoneVerified) _verifiedPhone = sessionPhone;
+    _email = TextEditingController(
+        text: (repo.emailSignIn ? repo.sessionEmail : null) ?? (d?.email.isNotEmpty == true ? d!.email : (profile?.contactEmail ?? '')));
+    // The WhatsApp line depends on the number typed.
+    _phone.addListener(() {
+      if (mounted) setState(() {});
+    });
     _vehicle = TextEditingController(text: d?.vehicleLabel ?? '');
     _terms = d?.termsAccepted ?? false;
     _marketing = d?.marketingOptIn ?? false;
+    _whatsapp = d?.whatsappOptIn ?? false;
   }
 
   @override
@@ -72,7 +83,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen> {
   bool _busy = false;
 
   /// Signed in and only asking for what the profile lacks.
-  bool get _compact => widget.only != null && ref.read(retailRepositoryProvider).sessionPhone != null;
+  bool get _compact {
+    final repo = ref.read(retailRepositoryProvider);
+    return widget.only != null && (repo.emailSignIn ? repo.signedIn : repo.sessionPhone != null);
+  }
   bool get _askName => !_compact || widget.only!.contains('name');
   bool get _askTerms => !_compact || widget.only!.contains('terms');
 
@@ -92,9 +106,45 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen> {
     // Terms not asked means they are already on record.
     flow.setConsents(terms: askTerms ? _terms : true, marketing: askTerms ? _marketing : (draft?.marketingOptIn ?? false));
     final repo = ref.read(retailRepositoryProvider);
-    // Already verified on this device with the same number: skip the code.
-    if (repo.signedIn && repo.sessionPhone == phone) {
+    flow.setWhatsAppOptIn(_whatsapp || ref.read(localStoreProvider).knownWhatsAppOptIn(phone));
+    // Email sign-in: signed in with this email already skips the code; a new
+    // mobile is stored on the login (unconfirmed).
+    // Signed in without a verified mobile (an account made by email, also
+    // once SMS/WhatsApp is on): same, straight to payment; verifying is
+    // optional ("Verify now" here, or after paying). Never a sign-in code,
+    // which would sign in to another login.
+    final unverifiedAccount = repo.signedIn && !repo.sessionPhoneVerified;
+    if ((repo.emailSignIn && repo.signedIn && repo.sessionEmail == email.trim().toLowerCase()) || (!repo.emailSignIn && unverifiedAccount)) {
       setState(() => _busy = true);
+      if (phone != repo.sessionPhone && phone != _verifiedPhone) {
+        try {
+          await repo.setUnverifiedPhone(phone);
+        } catch (e) {
+          if (mounted) {
+            setState(() => _busy = false);
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(localizedFailureMessage(context.l, failureOf(e)))));
+          }
+          return;
+        }
+      }
+      if (!mounted) return;
+      await reconcileProfile(context, ref, enteredName: name, email: email);
+      if (!mounted) return;
+      await reserveDraft(context, ref, recordConsents: askTerms);
+      if (mounted) setState(() => _busy = false);
+      return;
+    }
+    // Already verified on this device with the same number: skip the code.
+    if (!repo.emailSignIn && repo.signedIn && repo.sessionPhone == phone) {
+      setState(() => _busy = true);
+      if (_whatsapp && profile?.whatsappOptIn != true) {
+        try {
+          await repo.setWhatsAppOptIn(true);
+        } catch (_) {
+          // Not fatal: it can be turned on in Profile.
+        }
+      }
+      if (!mounted) return;
       await reconcileProfile(context, ref, enteredName: name, email: email);
       if (!mounted) return;
       await reserveDraft(context, ref, recordConsents: askTerms);
@@ -112,7 +162,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen> {
     if (draft == null) return const NoDraftView();
     final repo = ref.watch(retailRepositoryProvider);
     ref.watch(customerIdProvider);
-    final lockedPhone = repo.sessionPhone;
+    // Email sign-in: the mobile is not verified, so it stays editable.
+    final lockedPhone = repo.emailSignIn || !repo.sessionPhoneVerified ? null : repo.sessionPhone;
+    final emailSignIn = repo.emailSignIn;
+    final knownWhatsApp = ref.read(localStoreProvider).knownWhatsAppOptIn(normalizeMobile(_phone.text));
     final terms = ref.watch(termsProvider).value;
     final compact = _compact;
     final askName = _askName;
@@ -147,16 +200,55 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen> {
                   ),
                   const SizedBox(height: 12),
                 ],
+                if (emailSignIn && !compact) ...[
+                  EmailField(
+                    controller: _email,
+                    enabled: !repo.signedIn,
+                    helper: repo.signedIn ? l(K.emailSignedInHelper) : null,
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 MobileField(
                   controller: _phone,
                   enabled: lockedPhone == null,
-                  helper: lockedPhone != null ? l(K.mobileVerifiedHelper) : null,
+                  helper: lockedPhone != null
+                      ? l(K.mobileVerifiedHelper)
+                      : (emailSignIn || (repo.signedIn && !repo.sessionPhoneVerified) ? l(K.mobileUnverifiedHelper) : null),
                 ),
                 if (lockedPhone != null)
                   Align(alignment: Alignment.centerLeft, child: TextButton(onPressed: _useAnotherNumber, child: Text(l(K.useAnotherNumber)))),
+                // Optional, never blocks paying: verify the number for this account.
+                if (lockedPhone == null && repo.signedIn && repo.canVerifyPhone && normalizeMobile(_phone.text) != null)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: _verifiedPhone == normalizeMobile(_phone.text)
+                        ? Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            child: Row(key: const ValueKey('phone-verified'), mainAxisSize: MainAxisSize.min, children: [
+                              const Icon(Icons.verified_rounded, color: Brand.green, size: 18),
+                              const SizedBox(width: 6),
+                              Text(l(K.verifiedLabel), style: TextStyle(color: Brand.greenDeep, fontWeight: FontWeight.w700)),
+                            ]),
+                          )
+                        : TextButton.icon(
+                            key: const ValueKey('verify-phone-now'),
+                            onPressed: () async {
+                              final phone = normalizeMobile(_phone.text)!;
+                              if (await showVerifyPhoneSheet(context, phone) && mounted) {
+                                ref.invalidate(profileProvider);
+                                setState(() => _verifiedPhone = phone);
+                              }
+                            },
+                            icon: const Icon(Icons.sms_outlined, size: 18),
+                            label: Text(l(K.verifyNowOptional)),
+                          ),
+                  ),
+                if (repo.whatsappAvailable && ref.watch(profileProvider).value?.whatsappOptIn != true)
+                  WhatsAppOptInTile(value: _whatsapp, known: knownWhatsApp, onChanged: (v) => setState(() => _whatsapp = v)),
                 // Signed in: email and vehicle come from the profile and the draft.
                 if (!compact) ...[
                   const SizedBox(height: 12),
+                  if (!emailSignIn)
                   TextFormField(
                     controller: _email,
                     keyboardType: TextInputType.emailAddress,
@@ -221,7 +313,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen> {
       ]),
       bottomNavigationBar: BottomBar(
         child: GradientButton(
-          label: lockedPhone != null ? l(K.continueLabel) : l(K.continueVerify),
+          label: lockedPhone != null || (repo.signedIn && !repo.sessionPhoneVerified) ? l(K.continueLabel) : l(K.continueVerify),
           icon: Icons.arrow_forward_rounded,
           busy: _busy,
           onPressed: _continue,
@@ -266,8 +358,13 @@ Future<void> reconcileProfile(BuildContext context, WidgetRef ref, {required Str
   final wantsEmail = e.isNotEmpty && e.toLowerCase() != (profile?.contactEmail ?? '').toLowerCase();
   try {
     await repo.updateProfile(fullName: newName, receiptEmail: wantsEmail ? e : null);
-  } catch (_) {
+  } catch (err) {
     // Not fatal: the booking still works and details can be edited later.
+    // An email that belongs to another account is said plainly.
+    final f = failureOf(err);
+    if (f.code == 'email_in_use' && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(localizedFailureMessage(l, f))));
+    }
   }
   ref.invalidate(profileProvider);
 }

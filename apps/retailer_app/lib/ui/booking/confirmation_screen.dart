@@ -4,12 +4,16 @@ import 'package:go_router/go_router.dart';
 import 'package:shared_ui/shared_ui.dart';
 
 import '../../data/models.dart';
+import '../../data/slot_suggestion.dart';
 import '../../l10n/l10n.dart';
 import '../../state/providers.dart';
 import '../bookings/booking_widgets.dart';
 import '../common/fallback.dart';
 import '../common/format.dart';
 import '../common/widgets.dart';
+import '../food/food_widgets.dart';
+import 'account_verify_prompt.dart';
+import 'flow_widgets.dart';
 
 /// Shown once the server says the booking is confirmed.
 class ConfirmationScreen extends ConsumerWidget {
@@ -44,18 +48,22 @@ class ConfirmationScreen extends ConsumerWidget {
   }
 }
 
-class _Confirmed extends StatelessWidget {
+class _Confirmed extends ConsumerWidget {
   const _Confirmed({required this.booking});
   final CustomerBooking booking;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l = context.l;
     final f = RFmt(l);
     final t = Theme.of(context);
     final b = booking;
+    // Worked out on the slot screen from the car and charge asked for.
+    final estimate = ref.read(localStoreProvider).chargeEstimate(b.id);
     final hasEmail = b.messages.any((m) => m.channel == 'email');
     return CustomScrollView(slivers: [
+      // Mobile or email not verified: offered now, after paying.
+      SliverToBoxAdapter(child: AccountVerifyPrompt(bookingId: b.id)),
       SliverToBoxAdapter(
         child: AuroraHero(
           child: SafeArea(
@@ -88,6 +96,8 @@ class _Confirmed extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                // Order food so it is ready when the customer arrives.
+                FoodForBookingCard(bookingId: b.id),
                 Entrance(index: 3, child: BookingQrCard(booking: b)),
                 const SizedBox(height: 12),
                 Entrance(
@@ -100,6 +110,34 @@ class _Confirmed extends StatelessWidget {
                       InfoLine(icon: Icons.power_rounded, label: l(K.chargingPoint), value: b.pointCode),
                       InfoLine(icon: Icons.schedule_rounded, label: l(K.time), value: '${f.timeRange(b.startAt, b.endAt)} ${l(K.istSuffix)}'),
                       InfoLine(icon: Icons.receipt_rounded, label: l(K.bookingFeePaid), value: b.fee.isZero ? l(K.free) : b.fee.format()),
+                      if (b.prepaid) ...[
+                        InfoLine(
+                          key: const ValueKey('prepaid-bill'),
+                          icon: Icons.bolt_rounded,
+                          label: l(K.walkInChargingBill),
+                          value: '${rupeesText(b.chargeAmount)} · ${l(K.prepaidUnitsLine, {'kwh': unitsText(b.chargeKwh ?? 0)})}',
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4, bottom: 4),
+                          child: FlowNotice(text: l(K.prepaidPaidStart), icon: Icons.check_circle_rounded, tone: StatusTone.success),
+                        ),
+                      ] else if (estimate != null) ...[
+                        InfoLine(
+                          key: const ValueKey('charge-estimate'),
+                          icon: Icons.bolt_rounded,
+                          label: l(K.estimatedChargingCost),
+                          value: estimate.low == estimate.high
+                              ? '≈ ${rupeesText(estimate.low)}'
+                              : '≈ ${rupeesText(estimate.low)}–${rupeesText(estimate.high)}',
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.only(left: 30, bottom: 4),
+                          child: Text(
+                            l(K.estimatedChargingNote, {'units': unitsText(estimate.units)}),
+                            style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       Row(children: [
                         Expanded(
@@ -125,6 +163,7 @@ class _Confirmed extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 Entrance(index: 5, child: ArrivalCard(booking: b, now: DateTime.now())),
+
                 const SizedBox(height: 12),
                 Entrance(
                   index: 6,

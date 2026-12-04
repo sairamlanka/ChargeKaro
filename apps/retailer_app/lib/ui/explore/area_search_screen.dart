@@ -10,6 +10,7 @@ import '../../l10n/l10n.dart';
 import '../../state/place_suggestions.dart';
 import '../../state/search.dart';
 import '../common/fallback.dart';
+import 'connector_sheet.dart';
 
 /// Near Me without the device location: type a locality, street, landmark,
 /// city or PIN code and pick the place; stations near it are shown. Offered
@@ -87,7 +88,8 @@ class _AreaSearchScreenState extends ConsumerState<AreaSearchScreen> {
     }
   }
 
-  void _pick(AreaMatch m) {
+  Future<void> _pick(AreaMatch m) async {
+    if (!await askConnectorOnce(context, ref) || !mounted) return;
     ref.read(placeSuggestionsProvider).remember(m);
     ref.read(searchProvider.notifier).setArea(m);
     context.pop();

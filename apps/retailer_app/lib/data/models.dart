@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_models/shared_models.dart';
 
@@ -215,13 +217,22 @@ class StationSummary {
 
 @immutable
 class ConnectorInfo {
-  const ConnectorInfo(this.number, this.type, this.maxPowerKw);
-  factory ConnectorInfo.fromJson(Json j) =>
-      ConnectorInfo(j.integer('number', 1), ConnectorType.parse(j.strOrNull('type')), j['max_power_kw'] == null ? null : j.number('max_power_kw'));
+  const ConnectorInfo(this.number, this.type, this.maxPowerKw, {this.advance = true});
+  factory ConnectorInfo.fromJson(Json j) => ConnectorInfo(
+        j.integer('number', 1),
+        ConnectorType.parse(j.strOrNull('type')),
+        j['max_power_kw'] == null ? null : j.number('max_power_kw'),
+        // Servers before the advance-booking switch don't send it: bookable.
+        advance: j['advance_booking'] == null || j.boolean('advance_booking'),
+      );
 
   final int number;
   final ConnectorType type;
   final double? maxPowerKw;
+
+  /// The owner opened this connector for advance booking. Without it the
+  /// connector takes walk-ins only.
+  final bool advance;
 }
 
 @immutable
@@ -281,6 +292,33 @@ class PointInfo {
   final Money? pricePerKwh;
 
   String get label => name == null || name!.isEmpty ? code : '$code · $name';
+
+  /// Has a connector open for advance booking.
+  bool get takesAdvance => connectors.any((c) => c.advance);
+
+  /// This point as advance booking sees it: only its advance connectors,
+  /// and not bookable (reason `walk_in_only`) when it has none.
+  PointInfo advanceOnly() {
+    if (connectors.every((c) => c.advance)) return this;
+    final kept = connectors.where((c) => c.advance).toList();
+    return PointInfo(
+      id: id,
+      code: code,
+      name: name,
+      currentType: currentType,
+      maxPowerKw: maxPowerKw,
+      vehicleTypes: vehicleTypes,
+      status: status,
+      telemetry: telemetry,
+      statusUpdatedAt: statusUpdatedAt,
+      bookable: bookable && kept.isNotEmpty,
+      unavailableReason: kept.isEmpty ? (unavailableReason ?? 'walk_in_only') : unavailableReason,
+      restrictionsNote: restrictionsNote,
+      maxBookingMinutes: maxBookingMinutes,
+      connectors: kept,
+      pricePerKwh: pricePerKwh,
+    );
+  }
 }
 
 @immutable
@@ -506,7 +544,8 @@ class SlotGrid {
       bookingFee: Money(j.integer('booking_fee_paise', 0)),
       generatedAt: j.dateTimeOrNull('generated_at') ?? DateTime.now().toUtc(),
       unavailableReason: UnavailableReason.parse(j.strOrNull('unavailable_reason')),
-      points: [for (final p in j.objects('points')) PointSlots(PointInfo.fromJson(p), p.objects('cells').map(SlotCell.fromJson).toList())],
+      // Slots are for booking ahead: only connectors open for it count.
+      points: [for (final p in j.objects('points')) PointSlots(PointInfo.fromJson(p).advanceOnly(), p.objects('cells').map(SlotCell.fromJson).toList())],
     );
   }
 
@@ -727,6 +766,30 @@ class RoutePlan {
   final List<(double, double)> path;
 
   List<List<double>> get pathJson => [for (final (lat, lng) in path) [lat, lng]];
+
+  /// Length of [path] in km, measured the way search_stations_along_route
+  /// measures it. The simplified line cuts corners, so it is shorter than
+  /// the road ([distanceKm]).
+  double get lineKm {
+    var sum = 0.0;
+    for (var i = 1; i < path.length; i++) {
+      final (lat1, lng1) = path[i - 1];
+      final (lat2, lng2) = path[i];
+      final dx = (lng2 - lng1) * 111.320 * math.cos(lat1 * math.pi / 180);
+      final dy = (lat2 - lat1) * 110.574;
+      sum += math.sqrt(dx * dx + dy * dy);
+    }
+    return sum;
+  }
+
+  /// Turns a distance along [path] (as the server reports "from start")
+  /// into road km, so a station 120 km in by road says 120 km, not 112.
+  double roadKmAlong(double lineAlongKm) {
+    final line = lineKm;
+    if (line <= 0 || distanceKm <= 0) return lineAlongKm;
+    final k = (distanceKm / line).clamp(1.0, 1.6);
+    return math.min(distanceKm, lineAlongKm * k);
+  }
 }
 
 /// Driving distance and time by road (route-plan function).
@@ -912,6 +975,7 @@ class CustomerBooking {
     required this.fee,
     required this.stationName,
     required this.stationAddress,
+    this.stationArea = '',
     required this.latitude,
     required this.longitude,
     required this.pointCode,
@@ -946,6 +1010,9 @@ class CustomerBooking {
     this.myReviewComment,
     this.bookedForOther = false,
     this.driverPhone,
+    this.chargeAmount = const Money.zero(),
+    this.chargeKwh,
+    this.deliveredKwh,
   });
 
   factory CustomerBooking.fromJson(Object? json) {
@@ -978,6 +1045,7 @@ class CustomerBooking {
       customerName: j.strOrNull('customer_display_name'),
       stationName: s.strOrNull('name') ?? '',
       stationAddress: addr,
+      stationArea: [s.strOrNull('address_line1'), s.strOrNull('city')].whereType<String>().where((x) => x.isNotEmpty).join(', '),
       latitude: s.number('latitude', 0),
       longitude: s.number('longitude', 0),
       stationPhone: s.strOrNull('contact_phone'),
@@ -1001,8 +1069,24 @@ class CustomerBooking {
       myReviewComment: j.strOrNull('my_review_comment'),
       bookedForOther: j.boolean('booked_for_other'),
       driverPhone: j.strOrNull('driver_phone'),
+      chargeAmount: Money(j.integer('charge_amount_paise', 0)),
+      chargeKwh: j['charge_kwh'] == null ? null : j.number('charge_kwh'),
+      deliveredKwh: j['delivered_kwh'] == null ? null : j.number('delivered_kwh'),
     );
   }
+
+  /// Prepaid walk-in: the charging bill paid with the booking fee, its
+  /// units, and the units the station reported at the end (unused units
+  /// are refunded automatically).
+  final Money chargeAmount;
+  final double? chargeKwh;
+  final double? deliveredKwh;
+
+  /// Charging is paid in the app, before the station starts it.
+  bool get prepaid => chargeAmount.paise > 0;
+
+  /// What the customer pays: booking fee plus any charging bill.
+  Money get total => fee + chargeAmount;
 
   /// Reschedule: how often it was moved, whether it can move now (server
   /// rule: once, before the cancellation cut-off) and its first start time.
@@ -1044,6 +1128,9 @@ class CustomerBooking {
   final String? customerName;
   final String stationName;
   final String stationAddress;
+
+  /// Short location for compact cards, e.g. "Hafeezpet, Hyderabad".
+  final String stationArea;
   final double latitude;
   final double longitude;
   final String? stationPhone;
@@ -1160,7 +1247,8 @@ class OrderInfo {
 
 @immutable
 class CustomerProfile {
-  const CustomerProfile({required this.id, this.fullName, this.phone, this.email, this.receiptEmail, this.prefs = const {}, this.locale});
+  const CustomerProfile(
+      {required this.id, this.fullName, this.phone, this.email, this.receiptEmail, this.prefs = const {}, this.locale, this.whatsappOptIn = false, this.emailVerified = false});
   factory CustomerProfile.fromJson(Object? json) {
     final j = Json.of(json);
     final prefs = j['notification_prefs'];
@@ -1172,6 +1260,8 @@ class CustomerProfile {
       receiptEmail: j.strOrNull('receipt_email'),
       prefs: prefs is Map ? prefs.map((k, v) => MapEntry(k.toString(), v == true)) : const {},
       locale: j.strOrNull('locale'),
+      whatsappOptIn: j['whatsapp_opt_in'] == true,
+      emailVerified: j['email_verified_at'] != null,
     );
   }
   final String id;
@@ -1181,6 +1271,14 @@ class CustomerProfile {
   final String? receiptEmail;
   final Map<String, bool> prefs;
   final String? locale;
+
+  /// Agreed to WhatsApp messages: sign-in codes and booking updates go by
+  /// WhatsApp first, SMS second. Otherwise SMS only.
+  final bool whatsappOptIn;
+
+  /// The contact email was confirmed with a code. Booking emails go only to a
+  /// verified address.
+  final bool emailVerified;
 
   String? get contactEmail => receiptEmail ?? email;
   bool pref(String key) => prefs[key] ?? true;
@@ -1286,15 +1384,74 @@ class StationReview {
   final DateTime createdAt;
 }
 
+/// How the customer says how much charge they need in the station popup.
+enum ChargeGoal { percent, units, amount }
+
+/// The charging cost estimated when the slot was chosen (paid at the
+/// station, not to ChargeKaro), kept on the device to show after payment.
+@immutable
+class ChargeCostEstimate {
+  const ChargeCostEstimate({required this.low, required this.high, required this.units});
+
+  factory ChargeCostEstimate.fromJson(Map<String, dynamic> j) =>
+      ChargeCostEstimate(low: Money((j['low'] as num).toInt()), high: Money((j['high'] as num).toInt()), units: (j['units'] as num).toDouble());
+
+  final Money low;
+  final Money high;
+
+  /// Units (kWh at the charger) the estimate is for.
+  final double units;
+
+  Map<String, dynamic> toJson() => {'low': low.paise, 'high': high.paise, 'units': units};
+}
+
 /// The customer's car, for charge estimates. Kept on the device.
 @immutable
 class VehicleProfile {
-  const VehicleProfile({required this.batteryKwh, this.fromPercent = 20, this.toPercent = 80, this.rangeKm});
+  const VehicleProfile({
+    required this.batteryKwh,
+    this.fromPercent = 20,
+    this.toPercent = 80,
+    this.rangeKm,
+    this.modelId,
+    this.name,
+    this.acKw,
+    this.dcKw,
+    this.dcAvgKw,
+    this.connector,
+    this.goal = ChargeGoal.percent,
+    this.units,
+    this.amountRupees,
+  });
+
+  /// The customer's car picked from ChargeKaro's list.
+  factory VehicleProfile.ofModel(EvModel m, {int fromPercent = 20, int toPercent = 80, double? rangeKm}) => VehicleProfile(
+        batteryKwh: m.batteryKwh,
+        fromPercent: fromPercent,
+        toPercent: toPercent,
+        rangeKm: rangeKm,
+        modelId: m.id,
+        name: m.name,
+        acKw: m.acKw,
+        dcKw: m.dcKw,
+        dcAvgKw: m.dcAvgKw,
+        connector: m.connector,
+      );
+
   factory VehicleProfile.fromJson(Map<String, dynamic> j) => VehicleProfile(
         batteryKwh: (j['kwh'] as num).toDouble(),
         fromPercent: (j['from'] as num?)?.toInt() ?? 20,
         toPercent: (j['to'] as num?)?.toInt() ?? 80,
         rangeKm: (j['range_km'] as num?)?.toDouble(),
+        modelId: j['model_id'] as String?,
+        name: j['name'] as String?,
+        acKw: (j['ac_kw'] as num?)?.toDouble(),
+        dcKw: (j['dc_kw'] as num?)?.toDouble(),
+        dcAvgKw: (j['dc_avg_kw'] as num?)?.toDouble(),
+        connector: j['connector'] as String?,
+        goal: ChargeGoal.values.where((g) => g.name == j['goal']).firstOrNull ?? ChargeGoal.percent,
+        units: (j['units'] as num?)?.toDouble(),
+        amountRupees: (j['amount'] as num?)?.toInt(),
       );
   final double batteryKwh;
   final int fromPercent;
@@ -1302,14 +1459,81 @@ class VehicleProfile {
 
   /// Distance on a full battery, as the driver knows it. Null until set.
   final double? rangeKm;
-  Map<String, dynamic> toJson() => {'kwh': batteryKwh, 'from': fromPercent, 'to': toPercent, 'range_km': ?rangeKm};
+
+  /// The car in ChargeKaro's list, or null for a car entered by hand.
+  final String? modelId;
+
+  /// "Tata Nexon.ev 45 kWh", or the name typed for a car not in the list.
+  final String? name;
+
+  /// Fastest AC charging the car takes. Null: not known.
+  final double? acKw;
+
+  /// Peak DC power; null when the car can't fast charge (for a listed
+  /// car) or it isn't known (for a car entered by hand).
+  final double? dcKw;
+
+  /// Average DC power over a 20 -> 80% fast charge. Null: not known.
+  final double? dcAvgKw;
+  final String? connector;
+
+  /// How the customer last said how much charge they need: a battery %,
+  /// a number of units ([units], kWh at the charger) or an amount
+  /// ([amountRupees]).
+  final ChargeGoal goal;
+  final double? units;
+  final int? amountRupees;
+
+  Map<String, dynamic> toJson() => {
+        'kwh': batteryKwh,
+        'from': fromPercent,
+        'to': toPercent,
+        'range_km': ?rangeKm,
+        'model_id': ?modelId,
+        'name': ?name,
+        'ac_kw': ?acKw,
+        'dc_kw': ?dcKw,
+        'dc_avg_kw': ?dcAvgKw,
+        'connector': ?connector,
+        if (goal != ChargeGoal.percent) 'goal': goal.name,
+        'units': ?units,
+        'amount': ?amountRupees,
+      };
+
+  /// A listed car without DC power charges on AC only.
+  bool get acOnly => modelId != null && dcKw == null;
+
+  /// Charging speeds come from typical values, not the car's own.
+  bool get approximate => acKw == null || (!acOnly && dcAvgKw == null && dcKw == null);
 
   /// [rangeKm], or a rough guess from the battery size: small packs are
   /// two- and three-wheelers (about 30 km per kWh), bigger ones cars (about 6.5).
   double get fullRangeKm => rangeKm ?? (batteryKwh < 10 ? batteryKwh * 30 : batteryKwh * 6.5);
 
-  VehicleProfile copyWith({double? rangeKm}) =>
-      VehicleProfile(batteryKwh: batteryKwh, fromPercent: fromPercent, toPercent: toPercent, rangeKm: rangeKm ?? this.rangeKm);
+  VehicleProfile copyWith({
+    double? batteryKwh,
+    int? fromPercent,
+    int? toPercent,
+    double? rangeKm,
+    ChargeGoal? goal,
+    double? units,
+    int? amountRupees,
+  }) =>
+      VehicleProfile(
+        batteryKwh: batteryKwh ?? this.batteryKwh,
+        fromPercent: fromPercent ?? this.fromPercent,
+        toPercent: toPercent ?? this.toPercent,
+        rangeKm: rangeKm ?? this.rangeKm,
+        modelId: modelId,
+        name: name,
+        acKw: acKw,
+        dcKw: dcKw,
+        dcAvgKw: dcAvgKw,
+        connector: connector,
+        goal: goal ?? this.goal,
+        units: units ?? this.units,
+        amountRupees: amountRupees ?? this.amountRupees,
+      );
 
   double get neededKwh => batteryKwh * (toPercent - fromPercent).clamp(0, 100) / 100;
 }
@@ -1388,4 +1612,36 @@ class WaitlistEntry {
   /// Set when a booking was cancelled and a time in the window became free.
   final DateTime? notifiedAt;
   final DateTime? notifiedStart;
+}
+
+
+/// A station pin on the Map tab (public fields only).
+@immutable
+class MapStation {
+  const MapStation({required this.id, required this.name, required this.latitude, required this.longitude, this.city, this.address, this.isDemo = false, this.open = true});
+
+  factory MapStation.fromJson(Object? json) {
+    final j = Json.of(json);
+    return MapStation(
+      id: j.str('id'),
+      name: j.strOrNull('name') ?? '',
+      latitude: j.number('latitude', 0),
+      longitude: j.number('longitude', 0),
+      city: j.strOrNull('city'),
+      address: j.strOrNull('address_line1'),
+      isDemo: j['is_demo'] == true,
+      open: j.strOrNull('status') != 'temporarily_closed',
+    );
+  }
+
+  final String id;
+  final String name;
+  final double latitude;
+  final double longitude;
+  final String? city;
+  final String? address;
+  final bool isDemo;
+  final bool open;
+
+  String get subtitle => [if (address != null && address!.isNotEmpty) address!, if (city != null && city!.isNotEmpty) city!].join(', ');
 }

@@ -7,6 +7,7 @@ import { serviceDb } from '../_shared/db.ts';
 import { requireEnv } from '../_shared/env.ts';
 import { handleWebhook } from '../_shared/payments.ts';
 import { withLogging } from '../_shared/log.ts';
+import { clientIp, recordEvent } from '../_shared/security.ts';
 
 Deno.serve(withLogging('razorpay-webhook', async (req) => {
   try {
@@ -15,6 +16,9 @@ Deno.serve(withLogging('razorpay-webhook', async (req) => {
     if (raw.length > 512 * 1024) throw new HttpError(413, 'payload_too_large');
     return json(await handleWebhook({ db: serviceDb(), webhookSecret: requireEnv('RAZORPAY_WEBHOOK_SECRET') }, raw, req.headers));
   } catch (err) {
+    if (err instanceof HttpError && err.code === 'invalid_signature') {
+      await recordEvent({ kind: 'payment.webhook_invalid_signature', severity: 'critical', ip: clientIp(req), action: 'blocked' });
+    }
     return errorResponse(err);
   }
 }));

@@ -5,7 +5,9 @@ import 'package:shared_data/shared_data.dart';
 import 'package:shared_models/shared_models.dart';
 import 'package:shared_ui/shared_ui.dart';
 
+import 'pages/garage/requests_page.dart';
 import 'pages/more/team_page.dart';
+import 'pages/restaurant/restaurant_state.dart';
 import 'push.dart';
 import 'state.dart';
 
@@ -29,16 +31,50 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final access = ref.watch(currentAccessProvider);
-    final canBookings = access?.can(BusinessPermission.bookingsView) ?? false;
-    final canCheckIn = access?.can(BusinessPermission.bookingsCheckin) ?? false;
+    final charging = access?.showsCharging ?? true;
+    final garage = access?.showsGarage ?? false;
+    final restaurant = access?.showsRestaurant ?? false;
+    final foodOrders = restaurant && (access?.canRestaurant(BusinessPermission.foodOrders) ?? false);
+    final canBookings = charging && (access?.can(BusinessPermission.bookingsView) ?? false);
+    // A business with more than one service moves check in to Home and
+    // Bookings to make room for Requests or Orders.
+    final canCheckIn = charging && !garage && !foodOrders && (access?.can(BusinessPermission.bookingsCheckin) ?? false);
+    final newOrders = foodOrders ? ref.watch(newFoodOrderCountProvider) : 0;
     final unread = (ref.watch(unreadNotificationsProvider).value ?? 0) + ref.watch(pendingTeamRequestsProvider);
+    final offers = garage ? (ref.watch(garageInboxProvider).value?.offers.length ?? 0) : 0;
 
+    // (branch index, tab). Branches: 0 home, 1 bookings, 2 scan, 3 stations,
+    // 4 more, 5 requests, 6 garages, 7 food orders, 8 restaurants.
     final tabs = <(int, NavigationDestination)>[
       (0, const NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'Home')),
+      if (garage)
+        (
+          5,
+          NavigationDestination(
+            icon: Badge(isLabelVisible: offers > 0, label: Text('$offers'), child: const Icon(Icons.car_repair_outlined)),
+            selectedIcon: const Icon(Icons.car_repair_rounded),
+            label: 'Requests',
+          )
+        ),
       if (canBookings)
         (1, const NavigationDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month_rounded), label: 'Bookings')),
       if (canCheckIn) (2, const NavigationDestination(icon: _ScanTabIcon(), selectedIcon: _ScanTabIcon(selected: true), label: 'Check in')),
-      (3, const NavigationDestination(icon: Icon(Icons.ev_station_outlined), selectedIcon: Icon(Icons.ev_station_rounded), label: 'Stations')),
+      // With all three services there is no room for Stations; Home lists them.
+      if (charging && !(garage && foodOrders))
+        (3, const NavigationDestination(icon: Icon(Icons.ev_station_outlined), selectedIcon: Icon(Icons.ev_station_rounded), label: 'Stations')),
+      if (foodOrders)
+        (
+          7,
+          NavigationDestination(
+            icon: Badge(isLabelVisible: newOrders > 0, label: Text('$newOrders'), child: const Icon(Icons.room_service_outlined)),
+            selectedIcon: const Icon(Icons.room_service_rounded),
+            label: 'Orders',
+          )
+        ),
+      if (restaurant && !charging && !garage && (access?.isOwner ?? false))
+        (8, const NavigationDestination(icon: Icon(Icons.restaurant_outlined), selectedIcon: Icon(Icons.restaurant_rounded), label: 'Restaurant')),
+      if (garage && !charging && (access?.isOwner ?? false))
+        (6, const NavigationDestination(icon: Icon(Icons.home_repair_service_outlined), selectedIcon: Icon(Icons.home_repair_service_rounded), label: 'Garages')),
       (
         4,
         NavigationDestination(
@@ -48,7 +84,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       ),
     ];
     final selected = tabs.indexWhere((t) => t.$1 == widget.shell.currentIndex);
-    return Scaffold(
+    final scaffold = Scaffold(
       body: widget.shell,
       bottomNavigationBar: NavigationBar(
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
@@ -57,6 +93,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         onDestinationSelected: (i) => widget.shell.goBranch(tabs[i].$1, initialLocation: tabs[i].$1 == widget.shell.currentIndex),
       ),
     );
+    if (!garage) return scaffold;
+    return IncomingOfferWatcher(isOnRequests: () => widget.shell.currentIndex == 5, child: scaffold);
   }
 }
 

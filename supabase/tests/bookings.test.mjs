@@ -216,17 +216,18 @@ describe('payment holds and expiry', () => {
 });
 
 describe('cancellation', () => {
-  test('customer cancels a confirmed booking and the slot is released', async () => {
+  test('customers cannot cancel a confirmed booking; the station can, and the slot is released', async () => {
     const { pointIds, owner } = await approvedStation();
     const customer = await createUser('customer');
     const other = await createUser('customer');
     const b = await hold(customer, pointIds[0], ist(1, 10), 30);
     await rejectsWith(rpc(other.id, 'cancel_booking', [b.id, null]), { status: 404 });
-    const c = await rpc(customer.id, 'cancel_booking', [b.id, 'Plans changed']);
+    await rejectsWith(rpc(customer.id, 'cancel_booking', [b.id, 'Plans changed']), { status: 409, code: 'customer_cancel_disabled' });
+    const c = await rpc(owner.id, 'cancel_booking', [b.id, 'Charger fault']);
     assert.equal(c.status, 'cancelled');
     await hold(other, pointIds[0], ist(1, 10), 30);
-    await rejectsWith(rpc(customer.id, 'cancel_booking', [b.id, null]), { status: 409, code: 'not_cancellable' });
-    const notes = await as(owner.id, (q) => q(`select type from public.notifications where data->>'booking_id' = $1`, [b.id]));
+    await rejectsWith(rpc(owner.id, 'cancel_booking', [b.id, 'Again']), { status: 409, code: 'not_cancellable' });
+    const notes = await sql(`select type from public.notifications where recipient_id = $1 and data->>'booking_id' = $2`, [customer.id, b.id]);
     assert.ok(notes.some((n) => n.type === 'booking.cancelled'));
   });
 

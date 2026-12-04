@@ -45,3 +45,23 @@ String expensesCsv(List<Expense> list) => toCsv([
           e.isRecurring ? (e.recurrence ?? 'yes') : '', e.voidReason ?? e.decisionNote,
         ],
     ]);
+
+/// Users of one tab, as exported by a platform admin (admin_export_users).
+String usersCsv(UserKind kind, List<AdminUserRow> rows) => toCsv([
+      if (kind == UserKind.retail)
+        ['Name', 'Phone', 'Email', 'Joined', 'Bookings', 'Completed', 'Last booking', 'Roadside requests', 'Deletion requested', 'Deleted']
+      else
+        ['Name', 'Phone', 'Email', 'Role', 'Access', 'Business', 'Business status', 'Stations', 'Garages', 'Member since'],
+      for (final r in rows)
+        if (kind == UserKind.retail)
+          [
+            r.fullName, r.phone, r.email, _date(r.createdAt), r.bookingsTotal, r.bookingsCompleted,
+            r.lastBookingAt == null ? null : _date(r.lastBookingAt!), r.assistanceTotal,
+            r.deletionRequestedAt == null ? null : _date(r.deletionRequestedAt!), r.isDeleted ? 'yes' : '',
+          ]
+        else
+          [
+            r.fullName, r.phone, r.email, r.role?.label, r.memberActive ? 'Active' : 'Revoked', r.businessName,
+            r.businessStatus?.label, r.stationCount, r.garageCount, r.memberSince == null ? null : _date(r.memberSince!),
+          ],
+    ]);

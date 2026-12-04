@@ -1,6 +1,7 @@
 // POST with the business owner's JWT. Creates and removes team member logins.
 //
-//   { action: 'create', business_id, email, full_name, phone?, role, station_ids, permissions?, temp_password? }
+//   { action: 'create', business_id, email, full_name, phone?, role, station_ids, garage_ids?, restaurant_ids?, permissions?, temp_password? }
+//     role is station_manager, station_staff, mechanic (garage_ids) or restaurant_staff (restaurant_ids)
 //   { action: 'approve', request_id, temp_password? }      approve a manager's add or remove request
 //   { action: 'remove', member_id }                         delete a member who left
 //
@@ -106,7 +107,7 @@ Deno.serve(withLogging('team-members', async (req) => {
         const businessId = str(body.business_id);
         const email = str(body.email).toLowerCase();
         const role = str(body.role);
-        if (!businessId || !email || !['station_manager', 'station_staff'].includes(role)) {
+        if (!businessId || !email || !['station_manager', 'station_staff', 'mechanic', 'restaurant_staff'].includes(role)) {
           throw new HttpError(422, 'invalid_input', 'Email and role are required');
         }
         const login = await ensureLogin(asUser, admin, businessId, email, str(body.full_name), str(body.phone), str(body.temp_password));
@@ -116,8 +117,14 @@ Deno.serve(withLogging('team-members', async (req) => {
             p_email: email,
             p_role: role,
             p_permissions: Array.isArray(body.permissions) ? body.permissions : null,
-            p_station_ids: Array.isArray(body.station_ids) ? body.station_ids : [],
+            p_station_ids: role === 'mechanic' || role === 'restaurant_staff' ? [] : Array.isArray(body.station_ids) ? body.station_ids : [],
           });
+          if (Array.isArray(body.garage_ids) && body.garage_ids.length > 0) {
+            await call(asUser, 'set_member_garages', { p_member_id: memberId, p_garage_ids: body.garage_ids });
+          }
+          if (Array.isArray(body.restaurant_ids) && body.restaurant_ids.length > 0) {
+            await call(asUser, 'set_member_restaurants', { p_member_id: memberId, p_restaurant_ids: body.restaurant_ids });
+          }
           return json({ member_id: memberId, login_created: login.created });
         } catch (e) {
           await rollbackLogin(admin, login);

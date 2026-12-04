@@ -4,6 +4,8 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_data/shared_data.dart';
+import 'package:shared_models/shared_models.dart';
+import 'package:shared_ui/shared_ui.dart' show RouteMemory;
 
 import '../data/checkout/checkout.dart';
 import '../data/local_store.dart';
@@ -51,16 +53,38 @@ final onlineProvider = StreamProvider<bool>((ref) async* {
 /// The signed-in customer's id, or null for a guest.
 final customerIdProvider = StreamProvider<String?>((ref) async* {
   final repo = ref.watch(retailRepositoryProvider);
+  // A session from before the customer-only rule (e.g. an admin login):
+  // signed out. Offline: kept; RLS still limits what it can see.
+  if (repo.userId != null) {
+    var ok = true;
+    try {
+      ok = await repo.hasCustomerAccess();
+    } catch (_) {}
+    if (!ok) await repo.signOut();
+  }
   yield repo.userId;
   await for (final s in repo.authChanges) {
     yield s.session?.user.id;
   }
 });
 
+/// Explore starts Near Me by itself on first open (charger question, then
+/// location). Off in widget tests, which drive the screen by hand.
+final autoNearMeProvider = Provider<bool>((ref) => true);
+
+/// Ask about the car and battery when a station opens, to suggest a slot
+/// length. Widget tests that aren't about it turn it off.
+final askChargeNeedsProvider = Provider<bool>((ref) => true);
+
 final profileProvider = FutureProvider<CustomerProfile?>((ref) async {
   final id = ref.watch(customerIdProvider).value;
   if (id == null) return null;
-  return ref.watch(retailRepositoryProvider).profile();
+  final repo = ref.watch(retailRepositoryProvider);
+  final p = await repo.profile();
+  // On this device, a number known to be opted in skips the WhatsApp checkbox.
+  final phone = repo.sessionPhone ?? p?.phone;
+  if (p != null && phone != null) await ref.read(localStoreProvider).rememberWhatsAppOptIn(phone, p.whatsappOptIn);
+  return p;
 });
 
 final termsProvider = FutureProvider<BookingTerms>((ref) => ref.watch(retailRepositoryProvider).terms());
@@ -175,6 +199,37 @@ class VehicleController extends Notifier<VehicleProfile?> {
   }
 }
 
+/// Explore's Advance switch. On: pre-booking (station, connector, a time,
+/// pay). Off: walk-in (station, connector, how much to charge, pay, charge
+/// now). Remembered on the device.
+final advanceBookingProvider = NotifierProvider<AdvanceBookingController, bool>(AdvanceBookingController.new);
+
+class AdvanceBookingController extends Notifier<bool> {
+  @override
+  bool build() => ref.watch(localStoreProvider).advanceBooking();
+
+  Future<void> set(bool on) async {
+    state = on;
+    await ref.read(localStoreProvider).setAdvanceBooking(on);
+  }
+}
+
+final myConnectorProvider = NotifierProvider<MyConnectorController, ConnectorType?>(MyConnectorController.new);
+
+/// The connector remembered under My vehicle, preselected when searching.
+class MyConnectorController extends Notifier<ConnectorType?> {
+  @override
+  ConnectorType? build() {
+    final wire = ref.watch(localStoreProvider).myConnector();
+    return wire == null ? null : ConnectorType.parse(wire);
+  }
+
+  Future<void> set(ConnectorType? c) async {
+    state = c;
+    await ref.read(localStoreProvider).setMyConnector(c?.wire);
+  }
+}
+
 final favouriteStationsProvider = NotifierProvider<FavouriteStationsController, List<RecentStation>>(FavouriteStationsController.new);
 
 /// Starred stations, kept on this device.
@@ -199,7 +254,7 @@ class FavouriteStationsController extends Notifier<List<RecentStation>> {
 /// Theme and text size chosen in Profile.
 @immutable
 class Appearance {
-  const Appearance({this.themeMode = ThemeMode.system, this.textScale = 1.0});
+  const Appearance({this.themeMode = ThemeMode.light, this.textScale = 1.0});
   final ThemeMode themeMode;
   final double textScale;
 }
@@ -212,7 +267,7 @@ class AppearanceController extends Notifier<Appearance> {
   @override
   Appearance build() {
     final store = ref.watch(localStoreProvider);
-    final mode = ThemeMode.values.where((m) => m.name == store.themeMode()).firstOrNull ?? ThemeMode.system;
+    final mode = ThemeMode.values.where((m) => m.name == store.themeMode()).firstOrNull ?? ThemeMode.light;
     final scale = store.textScale();
     return Appearance(themeMode: mode, textScale: textScales.contains(scale) ? scale : 1.0);
   }
@@ -252,3 +307,12 @@ class LocaleController extends Notifier<Locale> {
 
 /// Converts any error into something the UI can explain.
 AppFailure failureOf(Object e) => AppFailure.from(e);
+
+/// Remembers the open screen so the app reopens on it after Android closes
+/// it in the background.
+final routeMemoryProvider = Provider<RouteMemory>((ref) {
+  final store = ref.read(localStoreProvider);
+  final m = RouteMemory(read: store.lastRoute, write: store.saveLastRoute)..watchLifecycle();
+  ref.onDispose(m.dispose);
+  return m;
+});

@@ -24,7 +24,7 @@ Future<Widget> _start() async {
     return MaterialApp(theme: AppTheme.light(), home: SetupRequiredScreen(appName: 'ChargeKaro', problems: config.problems));
   }
   await Future.wait([initializeDateFormatting('en_IN'), initializeDateFormatting('te')]);
-  await Supabase.initialize(url: config.supabaseUrl, publishableKey: config.supabaseKey, debug: false);
+  await initializeSupabase(config);
   LocalStore store;
   try {
     store = await LocalStore.open();

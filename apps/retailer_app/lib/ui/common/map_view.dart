@@ -7,12 +7,12 @@ import 'package:shared_ui/shared_ui.dart';
 
 import '../../data/models.dart';
 import '../../l10n/l10n.dart';
+import 'map_tiles.dart';
 import 'widgets.dart';
 
-/// Map tiles. OpenStreetMap by default (no key; light use only, see
-/// docs); set MAP_TILE_URL to a commercial tile service for production.
-const _tileUrl = String.fromEnvironment('MAP_TILE_URL', defaultValue: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png');
-const _tileAttribution = String.fromEnvironment('MAP_TILE_ATTRIBUTION', defaultValue: '© OpenStreetMap contributors');
+/// Map tiles: see map_tiles.dart (India political view when a key is set).
+const _tileUrl = mapTileUrl;
+const _tileAttribution = mapTileAttribution;
 
 /// Stations around the search centre with the search radius drawn, or for a
 /// trip, the route line with its start and end. If tiles cannot load, says

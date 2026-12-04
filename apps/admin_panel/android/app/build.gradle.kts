@@ -34,6 +34,11 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            // Shrink and obfuscate release builds (R8). Also build with
+            // --obfuscate --split-debug-info=build/symbols so Dart code is obfuscated.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 }
@@ -46,4 +51,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Play Integrity (log-only device check, SecurityChannel.kt).
+    implementation("com.google.android.play:integrity:1.4.0")
 }

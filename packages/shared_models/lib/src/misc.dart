@@ -42,6 +42,8 @@ class AppNotification {
   bool get isRead => readAt != null;
   String? get bookingId => data['booking_id'] as String?;
   String? get stationId => data['station_id'] as String?;
+  String? get assistanceRequestId => data['request_id'] as String?;
+  String? get garageId => data['garage_id'] as String?;
   String? get applicationId => data['application_id'] as String?;
 }
 

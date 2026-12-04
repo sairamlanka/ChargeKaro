@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Your location is shared with the customer while you are on the way to a roadside job, and used to work out the arrival time.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>The camera is used to scan customers' booking QR codes at check-in.</string>
 	<key>MapsApiKey</key>

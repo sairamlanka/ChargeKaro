@@ -1,0 +1,64 @@
+{
+  "id": "2a7cf85d-86ed-49da-a817-6e8c26524338",
+  "round": 1,
+  "events": [
+    {
+      "note": "Request created",
+      "to_status": "searching",
+      "actor_kind": "customer",
+      "created_at": "2026-11-05T06:22:01.162512+00:00"
+    },
+    {
+      "note": "No available garage within 5 km",
+      "to_status": "no_response",
+      "actor_kind": "customer",
+      "created_at": "2026-11-05T06:22:01.162512+00:00"
+    },
+    {
+      "note": "changed_mind",
+      "to_status": "cancelled_by_customer",
+      "actor_kind": "customer",
+      "created_at": "2026-11-05T06:22:01.165749+00:00"
+    }
+  ],
+  "garage": null,
+  "review": null,
+  "status": "cancelled_by_customer",
+  "landmark": null,
+  "latitude": -25.123456,
+  "closed_at": "2026-11-05T06:22:01.165749+00:00",
+  "longitude": -120.654321,
+  "reference": "RAJCWY0KFJ",
+  "created_at": "2026-11-05T06:22:01.162512+00:00",
+  "updated_at": "2026-11-05T06:22:01.165749+00:00",
+  "accepted_at": null,
+  "description": null,
+  "eta_minutes": null,
+  "address_text": null,
+  "completed_at": null,
+  "seconds_left": 0,
+  "vehicle_type": null,
+  "contact_phone": "+919876543210",
+  "estimate_note": null,
+  "breakdown_type": "towing",
+  "eta_updated_at": null,
+  "next_radius_km": 10,
+  "vehicle_number": null,
+  "estimate_status": null,
+  "garage_location": null,
+  "garages_pending": 0,
+  "location_source": "gps",
+  "garages_notified": 0,
+  "round_expires_at": "2026-11-05T06:22:01.162512+00:00",
+  "search_radius_km": 5,
+  "last_cancellation": {
+    "note": null,
+    "created_at": "2026-11-05T06:22:01.165749+00:00",
+    "garage_name": null,
+    "reason_code": "changed_mind",
+    "cancelled_by": "customer"
+  },
+  "final_amount_paise": null,
+  "vehicle_make_model": null,
+  "estimate_amount_paise": null
+}

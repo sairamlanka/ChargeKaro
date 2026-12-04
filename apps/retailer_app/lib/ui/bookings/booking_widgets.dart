@@ -12,6 +12,19 @@ import '../../state/providers.dart';
 import '../common/format.dart';
 import '../common/widgets.dart';
 
+/// The station page for booking [b] again, with the same charging length
+/// already chosen.
+String bookAgainPath(CustomerBooking b) => '/station/${b.stationId}?minutes=${b.endAt.difference(b.startAt).inMinutes}';
+
+/// The customer's latest past bookings, one per station, newest first.
+List<CustomerBooking> recentBookingsByStation(List<CustomerBooking> all, DateTime now, {int max = 3}) {
+  const done = {CustomerPhase.completed, CustomerPhase.checkedIn, CustomerPhase.confirmed, CustomerPhase.missed};
+  final past = all.where((b) => b.endAt.isBefore(now) && done.contains(b.phaseAt(now))).toList()
+    ..sort((a, b) => b.startAt.compareTo(a.startAt));
+  final seen = <String>{};
+  return [for (final b in past) if (seen.add(b.stationId)) b].take(max).toList();
+}
+
 /// The booking's check-in QR. Reuses the code this device was last given
 /// while it is valid; otherwise asks the server, which revokes any older
 /// code (another phone, a screenshot) so only one works at a time.
@@ -83,10 +96,17 @@ class ReferenceBlock extends StatelessWidget {
     return Semantics(
       label: l(K.referenceSpoken, {'ref': reference.split('').join(' ')}),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(l(K.reference), style: t.textTheme.labelSmall?.copyWith(color: color.withValues(alpha: 0.7))),
-          SelectableText(reference, style: t.textTheme.headlineSmall?.copyWith(color: color, fontWeight: FontWeight.w800, letterSpacing: 2)),
-        ]),
+        // Long references shrink to fit narrow phones.
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(l(K.reference), style: t.textTheme.labelSmall?.copyWith(color: color.withValues(alpha: 0.7))),
+              SelectableText(reference, style: t.textTheme.headlineSmall?.copyWith(color: color, fontWeight: FontWeight.w800, letterSpacing: 2)),
+            ]),
+          ),
+        ),
         IconButton(
           tooltip: l(K.copy),
           color: color,

@@ -262,7 +262,7 @@ class _StationFormPageState extends ConsumerState<StationFormPage> {
                   ]),
                   const SizedBox(height: 12),
                   Text('How customers pay you for charging', style: Theme.of(context).textTheme.titleSmall),
-                  const Text('Charging fees are paid to you at the station. ChargeKaro never collects them.'),
+                  const Text('Walk-in customers prepay charging in the app when a charging point has an energy price; ChargeKaro pays it out to you. Everyone else pays you at the station with:'),
                   const SizedBox(height: 8),
                   Wrap(spacing: 8, runSpacing: 4, children: [
                     for (final p in StationPaymentMethod.values)

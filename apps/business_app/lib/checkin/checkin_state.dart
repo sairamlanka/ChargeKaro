@@ -56,6 +56,14 @@ class OfflineStore {
   final String staffId;
 
   String get _cacheKey => 'checkin.cache.$staffId';
+
+  /// On sign-out: the downloaded station booking lists go. Scans waiting to
+  /// sync ('checkin.events.*') are never removed here.
+  static Future<void> clearCaches(SharedPreferences prefs) async {
+    for (final key in prefs.getKeys().where((k) => k.startsWith('checkin.cache.')).toList()) {
+      await prefs.remove(key);
+    }
+  }
   String get _eventsKey => 'checkin.events.$staffId';
 
   OfflineCache? cacheFor(String stationId) {

@@ -5,6 +5,7 @@
 // Functions > <function> > Logs, or with `supabase functions serve` locally.
 
 import { json } from './http.ts';
+import { corsFor, originAllowed } from './cors.ts';
 
 const SENSITIVE = /secret|signature|token|password|authorization|email|phone|contact|vpa|card/i;
 
@@ -41,7 +42,7 @@ export function log(level: Level, event: string, fields: Record<string, unknown>
  * does not flood the logs). An exception that escapes the handler is logged and answered 500.
  */
 export function withLogging(fn: string, handler: (req: Request) => Promise<Response>, opts: { okLevel?: Level } = {}) {
-  return async (req: Request): Promise<Response> => {
+  return withCors(async (req: Request): Promise<Response> => {
     if (req.method === 'OPTIONS') return handler(req);
     const started = performance.now();
     const fields: Record<string, unknown> = { fn, method: req.method };
@@ -61,5 +62,29 @@ export function withLogging(fn: string, handler: (req: Request) => Promise<Respo
       log(res.status >= 500 ? 'error' : 'warn', 'request.done', { ...done, code: body?.error });
     }
     return res;
+  });
+}
+
+/**
+ * Browser origins not on the allow-list get 403 (the request never reaches
+ * the handler); allowed origins get their own origin back in
+ * Access-Control-Allow-Origin. Requests without an Origin header (the mobile
+ * apps, cron, webhooks) pass unchanged.
+ */
+export function withCors(handler: (req: Request) => Promise<Response>) {
+  return async (req: Request): Promise<Response> => {
+    const origin = req.headers.get('Origin');
+    if (!originAllowed(origin)) {
+      log('warn', 'cors.refused', { origin: origin?.slice(0, 100) });
+      return new Response(JSON.stringify({ error: 'origin_not_allowed' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json', Vary: 'Origin' },
+      });
+    }
+    const res = await handler(req);
+    if (!origin) return res;
+    const headers = new Headers(res.headers);
+    for (const [k, v] of Object.entries(corsFor(req))) headers.set(k, v);
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   };
 }

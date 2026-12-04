@@ -21,6 +21,9 @@ class RFmt {
   String slot(DateTime start, DateTime end) => '${day(start)} · ${time(start)} – ${time(end)}';
   String timeRange(DateTime start, DateTime end) => '${time(start)} – ${time(end)}';
 
+  /// A whole hour of the day, e.g. "6 AM", "12 PM".
+  String hour(int h) => DateFormat('h a', _loc).format(DateTime(2000, 1, 1, h));
+
   /// A calendar date (already a local IST date, no zone conversion).
   String calendarDay(DateTime d) => DateFormat('EEE d', _loc).format(d);
   String monthDay(DateTime d) => DateFormat('d MMM', _loc).format(d);
