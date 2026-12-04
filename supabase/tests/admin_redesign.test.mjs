@@ -70,10 +70,9 @@ describe('roadside requests on the garage page', () => {
 describe('attention counts', () => {
   test('admin sees every count it has permission for; others are refused or limited', async () => {
     const c = await rpc(admin.id, 'admin_attention_counts');
-    for (const k of ['connectors', 'locations', 'applications', 'partners', 'garages', 'reports', 'roadside_unassigned']) {
+    for (const k of ['connectors', 'locations', 'applications', 'partners', 'garages', 'reports', 'roadside_unassigned', 'restaurants']) {
       assert.equal(typeof c[k], 'number', k);
     }
-    assert.equal(c.restaurants, undefined, 'no restaurants until the food work exists');
 
     const customer = await createUser('customer');
     await rejectsWith(rpc(customer.id, 'admin_attention_counts'), { status: 403 });
@@ -124,7 +123,7 @@ describe('revenue by source', () => {
     assert.equal(r.total_paise, r.bookings.revenue_paise);
     assert.equal(r.series.length, 28);
     assert.equal(r.series.reduce((s, x) => s + x.bookings_paise, 0), r.bookings.revenue_paise);
-    assert.equal(r.restaurants.available, false);
+    assert.equal(r.restaurants.available, true);
     assert.equal(r.restaurants.revenue_paise, 0);
     assert.equal(r.garages.revenue_paise, 0);
     assert.ok(r.cities.some((c) => c.toLowerCase() === city.toLowerCase()));
